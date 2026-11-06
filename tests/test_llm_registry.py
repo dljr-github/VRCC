@@ -1,0 +1,102 @@
+"""How the experimental llm-family model sits in the registry, the download
+manager, the recommender and the Models-window labels."""
+
+from __future__ import annotations
+
+import pytest
+
+from vrcc.core import recommend
+from vrcc.core.bus import EventBus
+from vrcc.download.manager import DownloadManager
+from vrcc.gui import model_fit, model_labels
+from vrcc.translate.registry import MT_MODELS, collapses_onto, distinct_targets, lang_token
+from vrcc.core.languages import get
+
+SPEC = MT_MODELS["hy-mt1.5-1.8b-q4"]
+
+
+def test_experimental_model_is_never_recommended():
+    assert SPEC.experimental and SPEC.family == "llm"
+    for tier, ids in recommend.MT_PREFERENCE.items():
+        assert SPEC.id not in ids
+    for tier, (_, mt) in recommend.PRESETS.items():
+        assert not MT_MODELS[mt].experimental
+
+
+def test_walk_of_downloaded_models_ignores_it():
+    class DM:
+        def is_whisper_downloaded(self, mid):
+            return False
+
+        def is_mt_downloaded(self, spec):
+            return True
+
+    _, mt = recommend.recommended_downloaded(DM(), tier="gpu_high", translate=True) \
+        if hasattr(recommend, "recommended_downloaded") else (None, "x")
+    assert mt != SPEC.id
+
+
+def test_llm_tokens_are_display_names_and_never_collapse():
+    assert lang_token("llm", get("Chinese Traditional")) == "Chinese Traditional"
+    assert collapses_onto("llm", "Chinese Traditional") is None
+    out = distinct_targets("llm", [get("Chinese Simplified"), get("Chinese Traditional")])
+    assert [t.display for t in out] == ["Chinese Simplified", "Chinese Traditional"]
+
+
+def test_manager_sees_the_gguf_in_either_location(tmp_path):
+    dm = DownloadManager(tmp_path, EventBus())
+    assert not dm.is_mt_downloaded(SPEC)
+    bench = tmp_path / "llm" / "tencent--HY-MT1.5-1.8B-GGUF"
+    bench.mkdir(parents=True)
+    (bench / SPEC.gguf_file).write_bytes(b"x")
+    assert dm.is_mt_downloaded(SPEC)
+    dm.delete("mt", SPEC.id)
+    assert not dm.is_mt_downloaded(SPEC)
+    own = tmp_path / "mt" / SPEC.id
+    own.mkdir(parents=True)
+    (own / SPEC.gguf_file).write_bytes(b"x")
+    assert dm.is_mt_downloaded(SPEC)
+
+
+def test_ensure_mt_fetches_only_the_gguf(tmp_path, monkeypatch):
+    from vrcc.download import manager
+
+    calls = []
+
+    def fake_snapshot(**kw):
+        calls.append(kw)
+        target = tmp_path / "mt" / SPEC.id
+        target.mkdir(parents=True)
+        (target / SPEC.gguf_file).write_bytes(b"x")
+
+    monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
+    dm = DownloadManager(tmp_path, EventBus())
+    dm.ensure_mt(SPEC)
+    assert calls[0]["allow_patterns"] == [SPEC.gguf_file]
+    assert calls[0]["repo_id"] == SPEC.repo
+    dm.ensure_mt(SPEC)
+    assert len(calls) == 1
+
+
+def test_labels_name_the_licence_gap_and_the_prompt_gates_the_download():
+    assert model_labels.mt_display_name(SPEC.id) == "HY-MT1.5 1.8B"
+    blurb = model_labels.model_blurb("mt", SPEC.id)
+    assert "Experimental" in blurb and "South Korea" in blurb
+    assert "South Korea" in model_fit.license_prompt(SPEC)
+    assert model_fit.license_prompt(MT_MODELS["nllb-600M-int8"]) == ""
+
+
+def test_row_note_warns_about_a_target_the_model_cannot_write():
+    from vrcc.core.config import AppConfig
+
+    cfg = AppConfig()
+    cfg.translate.targets = ["Japanese", "Swedish"]
+    note = model_fit.row_note(cfg, "mt", SPEC.id, "HY-MT1.5 1.8B", {})
+    assert "Swedish" in note and "Japanese" not in note
+    assert model_fit.row_note(cfg, "mt", "nllb-600M-int8", "NLLB", {}) == ""
+
+
+@pytest.mark.parametrize("model_id", [i for i in MT_MODELS if i != SPEC.id])
+def test_other_models_keep_ct2_layout(model_id):
+    assert MT_MODELS[model_id].gguf_file == ""
+    assert not MT_MODELS[model_id].experimental

@@ -23,6 +23,7 @@ _MT_DISPLAY_NAMES: dict[str, str] = {
     "m2m100-418M-int8": tr_noop("M2M100 418M"),
     "m2m100-1.2B-int8": tr_noop("M2M100 1.2B"),
     "madlad400-3b": tr_noop("MADLAD-400 3B"),
+    "hy-mt1.5-1.8b-q4": tr_noop("HY-MT1.5 1.8B"),
 }
 
 # whisper_display_name() returns registry labels via tr(); the registry itself is
@@ -99,6 +100,7 @@ _MT_LEAD_INS: dict[str, str] = {
     "m2m100-418M-int8": tr_noop("Balanced"),
     "m2m100-1.2B-int8": tr_noop("Higher quality"),
     "madlad400-3b": tr_noop("Best quality (large)"),
+    "hy-mt1.5-1.8b-q4": tr_noop("Experimental"),
 }
 
 
@@ -168,6 +170,10 @@ def model_blurb(kind: str, model_id: str) -> str:
         # one of them would steer the user without telling them what it costs.
         if "NC" in spec.license:
             blurb += " · " + tr("personal use only")
+        elif spec.family == "llm":
+            blurb += " · " + tr(
+                "needs llama-server, not licensed in the EU, UK or South Korea"
+            )
         elif spec.family == "m2m100":
             blurb += " · " + tr(
                 "fine for paid streaming, less accurate than NLLB"

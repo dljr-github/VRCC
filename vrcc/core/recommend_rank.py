@@ -228,8 +228,11 @@ def _validate() -> None:
     for tier in PRESETS:
         if set(WHISPER_PREFERENCE[tier]) != set(WHISPER_MODELS):
             raise ValueError(f"WHISPER_PREFERENCE[{tier!r}] must cover every whisper id")
-        if set(MT_PREFERENCE[tier]) != set(MT_MODELS):
-            raise ValueError(f"MT_PREFERENCE[{tier!r}] must cover every MT id")
+        recommendable = {mid for mid, spec in MT_MODELS.items() if not spec.experimental}
+        if set(MT_PREFERENCE[tier]) != recommendable:
+            raise ValueError(
+                f"MT_PREFERENCE[{tier!r}] must cover every non-experimental MT id"
+            )
         if WHISPER_PREFERENCE[tier][0] != PRESETS[tier][0]:
             raise ValueError(f"WHISPER_PREFERENCE[{tier!r}] must lead with the preset")
         if MT_PREFERENCE[tier][0] != PRESETS[tier][1]:

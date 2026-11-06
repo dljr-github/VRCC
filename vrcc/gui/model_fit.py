@@ -20,6 +20,7 @@ from vrcc.core.bench_tables import mt_vram_table, stt_vram_table
 from vrcc.gui import mt_prompts
 from vrcc.i18n import tr
 from vrcc.stt.registry import WHISPER_MODELS
+from vrcc.translate.llm_prompts import HY_MT_LANGUAGES
 from vrcc.translate.registry import MT_MODELS
 
 logger = logging.getLogger("vrcc.gui.model_fit")
@@ -158,6 +159,19 @@ def collapsed_target(cfg, model_id: str) -> tuple[str, str] | None:
     return None
 
 
+def license_prompt(spec) -> str:
+    """The terms to confirm before downloading ``spec``, or ``""`` when it
+    carries none beyond what its row already says."""
+    if spec.family != "llm":
+        return ""
+    return tr(
+        "HY-MT1.5 is under the Tencent HY Community License, which does not "
+        "apply in the European Union, the United Kingdom or South Korea. It is "
+        "experimental and also needs a llama-server program that you supply. "
+        "Download anyway?"
+    )
+
+
 def row_note(cfg, kind: str, model_id: str, display_name: str, fits: dict) -> str:
     """The warnings one Models-window row carries, or ``""``.
 
@@ -177,6 +191,17 @@ def row_note(cfg, kind: str, model_id: str, display_name: str, fits: dict) -> st
                 language=collapsed[0], name=display_name, other=collapsed[1],
             )
         )
+    spec = MT_MODELS.get(model_id) if kind == "mt" else None
+    if spec is not None and spec.family == "llm":
+        for name in cfg.translate.targets:
+            if name not in HY_MT_LANGUAGES:
+                notes.append(
+                    tr(
+                        "{name} cannot translate into {language}, so that "
+                        "line is left out.",
+                        name=display_name, language=name,
+                    )
+                )
     fit = fits.get(model_id)
     if fit:
         notes.append(fit)

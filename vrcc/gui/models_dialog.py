@@ -376,6 +376,13 @@ class ModelsDialog(QDialog):
     def _download(self, row: ModelRow) -> None:
         if self._downloading_id is not None or self._is_downloaded(row):
             return
+        terms = model_fit.license_prompt(row.spec) if row.kind == "mt" else ""
+        if terms and QMessageBox.question(
+            self, tr("License terms"), terms,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
         msg = model_fit.disk_warning(getattr(self._dm, "models_dir", None), row.spec.size_mb)
         if msg:
             answer = QMessageBox.question(

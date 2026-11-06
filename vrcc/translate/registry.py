@@ -19,11 +19,13 @@ from vrcc.core.languages import LANGUAGES, Language
 class MtModelSpec:
     id: str
     repo: str
-    family: str              # "nllb" | "m2m100" | "madlad"
+    family: str              # "nllb" | "m2m100" | "madlad" | "llm"
     size_mb: int
     license: str
     spm_file: str            # tokenizer file that must exist inside the repo
     prefix_side: str         # "target" (nllb/m2m100) | "source" (madlad)
+    gguf_file: str = ""      # llm family: the one file llama-server loads
+    experimental: bool = False  # selectable, never recommended or auto-fetched
 
 
 MT_MODELS: dict[str, MtModelSpec] = {
@@ -83,17 +85,29 @@ MT_MODELS: dict[str, MtModelSpec] = {
             "sentencepiece.model",
             "source",
         ),
+        MtModelSpec(
+            "hy-mt1.5-1.8b-q4",
+            "tencent/HY-MT1.5-1.8B-GGUF",
+            "llm",
+            1130,
+            "Tencent HY Community License",
+            "",
+            "target",
+            gguf_file="HY-MT1.5-1.8B-Q4_K_M.gguf",
+            experimental=True,
+        ),
     )
 }
 
-_KNOWN_FAMILIES = ("nllb", "m2m100", "madlad")
+_KNOWN_FAMILIES = ("nllb", "m2m100", "madlad", "llm")
 
 
 def lang_token(family: str, lang: Language) -> str:
     """Render ``lang`` into the control token that ``family`` expects.
 
     nllb -> FLORES-200 code (``"jpn_Jpan"``); m2m100 -> ``"__ja__"``; madlad ->
-    ``"<2ja>"``. Raises ``ValueError`` for an unknown family.
+    ``"<2ja>"``; llm -> the display name, since a prompted model has no control
+    token and every language is already distinct. Raises ``ValueError`` for an unknown family.
     """
     if family == "nllb":
         return lang.nllb
@@ -101,6 +115,8 @@ def lang_token(family: str, lang: Language) -> str:
         return f"__{lang.m2m100}__"
     if family == "madlad":
         return f"<2{lang.m2m100}>"
+    if family == "llm":
+        return lang.display
     raise ValueError(
         f"Unknown MT family: {family!r}. Known families: {list(_KNOWN_FAMILIES)}"
     )

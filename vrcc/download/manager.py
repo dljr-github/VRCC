@@ -27,7 +27,8 @@ from huggingface_hub.utils import tqdm as _HfTqdm
 from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
-from vrcc.translate.registry import MtModelSpec
+from vrcc.translate.llm_proc import find_gguf
+from vrcc.translate.registry import MT_MODELS, MtModelSpec
 
 _MODEL_BIN = "model.bin"
 _KINDS = ("mt", "whisper")
@@ -162,6 +163,8 @@ class DownloadManager:
     # -- presence checks ---------------------------------------------------
 
     def is_mt_downloaded(self, spec: MtModelSpec) -> bool:
+        if spec.family == "llm":
+            return find_gguf(spec, self._models_dir) is not None
         d = self.mt_model_dir(spec)
         return (d / _MODEL_BIN).is_file() and (d / spec.spm_file).is_file()
 
@@ -183,6 +186,18 @@ class DownloadManager:
         """
         target = self.mt_model_dir(spec)
         if self.is_mt_downloaded(spec):
+            self._publish_done(spec.id)
+            return target
+
+        if spec.family == "llm":
+            _with_mirror_fallback(
+                lambda: snapshot_download(
+                    repo_id=spec.repo,
+                    allow_patterns=[spec.gguf_file],
+                    local_dir=str(target),
+                    tqdm_class=self._progress_tqdm(spec.id),
+                )
+            )
             self._publish_done(spec.id)
             return target
 
@@ -285,6 +300,12 @@ class DownloadManager:
             )
         if target.exists():
             shutil.rmtree(target)
+        spec = MT_MODELS.get(model_id) if kind == "mt" else None
+        if spec is not None and spec.family == "llm":
+            # The bench tool's copy would otherwise keep the row "downloaded".
+            legacy = self._models_dir / "llm" / spec.repo.replace("/", "--")
+            if legacy.exists():
+                shutil.rmtree(legacy)
 
     # -- internals ---------------------------------------------------------
 

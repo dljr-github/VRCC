@@ -1,0 +1,299 @@
+"""LlmTranslateEngine against a stand-in llama-server (no model, no GPU)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from vrcc.core.bus import EventBus
+from vrcc.core.config import TranslateConfig
+from vrcc.core.events import EngineStateChanged
+from vrcc.core.languages import get
+from vrcc.translate import create_mt_engine, llm_engine, llm_proc
+from vrcc.translate.llm_engine import LlmTranslateEngine
+from vrcc.translate.llm_prompts import collapse_runaway, max_tokens_for, render_prompt
+from vrcc.translate.registry import MT_MODELS
+
+SPEC = MT_MODELS["hy-mt1.5-1.8b-q4"]
+EN, JA, ZH, RU, SV = (get(n) for n in (
+    "English", "Japanese", "Chinese Simplified", "Russian", "Swedish"))
+
+
+class FakeServer:
+    """llama-server stand-in: /health plus /v1/chat/completions that echoes the
+    last line of the prompt, tagged with its target, after a short delay."""
+
+    def __init__(self, reply=None, delay=0.0):
+        self.requests: list[dict] = []
+        self.in_flight = 0
+        self.peak = 0
+        self._lock = threading.Lock()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with outer._lock:
+                    outer.requests.append(body)
+                    outer.in_flight += 1
+                    outer.peak = max(outer.peak, outer.in_flight)
+                time.sleep(delay)
+                prompt = body["messages"][0]["content"]
+                text = reply(prompt) if reply else "T:" + prompt.rsplit("\n", 1)[-1]
+                with outer._lock:
+                    outer.in_flight -= 1
+                out = json.dumps({"choices": [{"message": {"content": text}}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(out.encode())
+
+        self.httpd = None
+        self._handler = Handler
+
+    def launch(self, cmd, log):
+        port = int(cmd[cmd.index("--port") + 1])
+        self.cmd = cmd
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), self._handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        return FakeProc(self)
+
+
+class FakeProc:
+    returncode = None
+
+    def __init__(self, server):
+        self.server = server
+        self.alive = True
+
+    def poll(self):
+        return None if self.alive else 1
+
+    def terminate(self):
+        self.alive = False
+        self.server.httpd.shutdown()
+        self.server.httpd.server_close()
+
+    kill = terminate
+
+    def wait(self, timeout=None):
+        return 0
+
+
+@pytest.fixture
+def models(tmp_path):
+    folder = tmp_path / "mt" / SPEC.id
+    folder.mkdir(parents=True)
+    (folder / SPEC.gguf_file).write_bytes(b"gguf")
+    server = tmp_path / "llama-server.exe"
+    server.write_bytes(b"")
+    return tmp_path, str(server)
+
+
+def make(models, fake, bus=None, **cfg):
+    root, server = models
+    cfg.setdefault("llm_server_path", server)
+    cfg.setdefault("device", "cpu")
+    return LlmTranslateEngine(
+        SPEC, root, TranslateConfig(**cfg), bus or EventBus(), launcher=fake.launch
+    )
+
+
+def test_prompts_use_the_chinese_instruction_when_either_side_is_chinese():
+    assert render_prompt("hi", EN, ZH).startswith("将以下文本翻译为中文")
+    assert render_prompt("你好", ZH, JA).startswith("将以下文本翻译为日语")
+    english = render_prompt("hi", EN, JA)
+    assert english.startswith("Translate the following segment into Japanese")
+    assert english.endswith("\n\nhi")
+
+
+def test_runaway_repeats_collapse_but_real_stutters_survive():
+    assert collapse_runaway("хмхм" * 20) == "хмхмхм"
+    assert collapse_runaway("a" * 40) == "aaa"
+    assert collapse_runaway("Hmm hmm hmm") == "Hmm hmm hmm"
+    assert collapse_runaway("ははは") == "ははは"
+    assert max_tokens_for("x" * 1000) == 256
+
+
+def test_translate_sends_one_concurrent_greedy_request_per_target(models):
+    fake = FakeServer(delay=0.3)
+    eng = make(models, fake)
+    eng.load()
+    try:
+        started = time.perf_counter()
+        out = eng.translate("Hello", EN, [JA, ZH, RU])
+        elapsed = time.perf_counter() - started
+    finally:
+        eng.unload()
+    assert [name for name, _ in out] == ["Japanese", "Chinese Simplified", "Russian"]
+    assert fake.peak == 3
+    assert elapsed < 0.8
+    body = fake.requests[0]
+    assert body["temperature"] == 0.0 and body["top_k"] == 1
+    assert body["repeat_penalty"] == 1.0
+    assert "--parallel" in fake.cmd and fake.cmd[fake.cmd.index("--parallel") + 1] == "3"
+
+
+def test_translate_drops_source_unsupported_and_duplicate_targets(models):
+    fake = FakeServer()
+    eng = make(models, fake)
+    eng.load()
+    try:
+        out = eng.translate("Hello", EN, [EN, SV, JA, JA])
+    finally:
+        eng.unload()
+    assert [name for name, _ in out] == ["Japanese"]
+
+
+def test_output_gets_cjk_punctuation_and_the_loop_guard(models):
+    replies = {"Japanese": "こんにちは.", "Russian": "хм" * 40}
+
+    def reply(prompt):
+        return replies["Japanese" if "Japanese" in prompt else "Russian"]
+
+    fake = FakeServer(reply=reply)
+    eng = make(models, fake)
+    eng.load()
+    try:
+        ja, ru = eng.translate("Hmm", EN, [JA, RU])
+    finally:
+        eng.unload()
+    assert ja[1] == "こんにちは。"
+    assert ru[1] == "хмхмхм"
+
+
+def test_lifecycle_events_and_process_reaped(models):
+    bus = EventBus()
+    seen = []
+    bus.subscribe(EngineStateChanged, seen.append)
+    fake = FakeServer()
+    eng = make(models, fake, bus)
+    eng.load()
+    eng.warm_up()
+    proc = eng._proc
+    eng.unload()
+    eng.unload()
+    assert not proc.alive
+    assert [(e.engine, e.state) for e in seen][:2] == [("mt", "loading"), ("mt", "ready")]
+    assert seen[1].detail == "llama.cpp cpu"
+    with pytest.raises(RuntimeError, match="before a successful load"):
+        eng.translate("x", EN, [JA])
+
+
+def test_gpu_start_failure_falls_back_to_cpu_once(models, monkeypatch):
+    monkeypatch.setattr(llm_engine, "resolved_device", lambda *a, **k: "cuda")
+    bus = EventBus()
+    seen = []
+    bus.subscribe(EngineStateChanged, seen.append)
+    fake = FakeServer()
+    launches = []
+
+    def launch(cmd, log):
+        launches.append(cmd[cmd.index("--n-gpu-layers") + 1])
+        if len(launches) == 1:
+            dead = FakeProc(fake)
+            dead.alive = False
+            dead.returncode = 3
+            return dead
+        return fake.launch(cmd, log)
+
+    root, server = models
+    eng = LlmTranslateEngine(
+        SPEC, root, TranslateConfig(llm_server_path=server), bus, launcher=launch
+    )
+    eng.load()
+    eng.unload()
+    assert launches == ["99", "0"]
+    assert [e.state for e in seen] == ["loading", "fallback_cpu", "ready"]
+    assert seen[-1].detail == "llama.cpp cpu"
+
+
+def test_missing_binary_publishes_failed_and_raises(models, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    bus = EventBus()
+    seen = []
+    bus.subscribe(EngineStateChanged, seen.append)
+    eng = LlmTranslateEngine(
+        SPEC, tmp_path / "empty", TranslateConfig(), bus, launcher=FakeServer().launch
+    )
+    with pytest.raises(RuntimeError, match="llama-server was not found"):
+        eng.load()
+    assert seen[-1].state == "failed" and "llama-server" in seen[-1].detail
+
+
+def test_missing_model_file_publishes_failed(models, tmp_path):
+    root, server = models
+    (root / "mt" / SPEC.id / SPEC.gguf_file).unlink()
+    bus = EventBus()
+    seen = []
+    bus.subscribe(EngineStateChanged, seen.append)
+    eng = make(models, FakeServer(), bus)
+    with pytest.raises(RuntimeError, match="not downloaded"):
+        eng.load()
+    assert seen[-1].state == "failed"
+
+
+def test_server_that_exits_at_once_fails_cleanly(models):
+    fake = FakeServer()
+
+    def launch(cmd, log):
+        dead = FakeProc(fake)
+        dead.alive = False
+        dead.returncode = 1
+        return dead
+
+    root, server = models
+    eng = LlmTranslateEngine(
+        SPEC, root, TranslateConfig(llm_server_path=server, device="cpu"),
+        EventBus(), launcher=launch,
+    )
+    with pytest.raises(RuntimeError, match="exited with code 1"):
+        eng.load()
+
+
+def test_factory_builds_the_engine_for_the_llm_family(tmp_path):
+    eng = create_mt_engine(SPEC, tmp_path, TranslateConfig(), EventBus())
+    assert isinstance(eng, LlmTranslateEngine)
+
+
+def test_server_lookup_order(tmp_path, monkeypatch):
+    exe = tmp_path / "custom.exe"
+    exe.write_bytes(b"")
+    assert llm_proc.find_server(str(exe), tmp_path) == exe
+    assert llm_proc.find_server(str(tmp_path / "nope.exe"), tmp_path) is None
+    monkeypatch.setenv("PATH", "")
+    assert llm_proc.find_server("", tmp_path) is None
+    bundled = tmp_path / "llama-server" / llm_proc._SERVER_NAME
+    bundled.parent.mkdir()
+    bundled.write_bytes(b"")
+    assert llm_proc.find_server("", tmp_path) == bundled
+
+
+def test_gguf_lookup_accepts_the_bench_tool_location(tmp_path):
+    assert llm_proc.find_gguf(SPEC, tmp_path) is None
+    legacy = tmp_path / "llm" / "tencent--HY-MT1.5-1.8B-GGUF"
+    legacy.mkdir(parents=True)
+    (legacy / SPEC.gguf_file).write_bytes(b"x")
+    assert llm_proc.find_gguf(SPEC, tmp_path) == legacy / SPEC.gguf_file
+
+
+def test_start_and_stop_kill_a_real_child():
+    proc = llm_proc.start(
+        [sys.executable, "-c", "import time; time.sleep(60)"], None
+    )
+    assert proc.poll() is None
+    llm_proc.stop(proc)
+    assert proc.poll() is not None

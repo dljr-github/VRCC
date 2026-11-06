@@ -37,7 +37,7 @@ from vrcc.i18n import tr
 from vrcc.osc.mutesync import MuteSync
 from vrcc.osc.vrchat_detect import VrchatDetector
 from vrcc.stt import create_stt_engine
-from vrcc.translate.engine import TranslateEngine
+from vrcc.translate import create_mt_engine
 from vrcc.translate.registry import MT_MODELS
 
 logger = logging.getLogger("vrcc.app")
@@ -295,12 +295,7 @@ def run(
         spec = MT_MODELS.get(target_id)
         if spec is None:
             return None, None
-        return (
-            TranslateEngine(
-                spec, paths.models_dir / "mt" / spec.id, cfg.translate, bus
-            ),
-            spec.id,
-        )
+        return create_mt_engine(spec, paths.models_dir, cfg.translate, bus), spec.id
 
     def _load_engine(engine) -> None:
         if engine is not None:
