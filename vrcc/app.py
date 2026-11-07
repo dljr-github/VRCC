@@ -174,7 +174,9 @@ def run(
     # so the manual "Check for updates" callback it closes over is ready by
     # the time window = make_window() runs, below.
     updater = UpdateChecker(bus, __version__)
-    dm = DownloadManager(paths.models_dir, bus)
+    dm = DownloadManager(
+        paths.models_dir, bus, lambda: store.config.translate.llm_server_path
+    )
 
     if not _models_ready(store.config, dm):
         wizard = FirstRunWizard(store, dm, bridge)

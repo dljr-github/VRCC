@@ -167,8 +167,9 @@ def license_prompt(spec) -> str:
     return tr(
         "HY-MT1.5 is under the Tencent HY Community License, which does not "
         "apply in the European Union, the United Kingdom or South Korea. It is "
-        "experimental and also needs a llama-server program that you supply. "
-        "Download anyway?"
+        "experimental. It runs through llama.cpp's llama-server, which is "
+        "downloaded too unless the app already has it (about 600 MB for the "
+        "NVIDIA graphics card build, 25 MB otherwise). Download anyway?"
     )
 
 

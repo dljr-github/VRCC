@@ -81,6 +81,8 @@ jobs:
         # mismatched builds silently fall back to CPU sessions.
         if: matrix.zip == 'VRCC-cuda-windows-x64'
         run: python -m pip install "onnxruntime-gpu>=1.21,<1.23"
+      - name: Fetch the bundled llama-server (CPU build, pinned and hash-checked)
+        run: python packaging/fetch_llama_server.py
       - name: Build the one-folder app
         # Same invocation the README documents; produces dist/VRCC/VRCC.exe.
         run: pyinstaller packaging/vrcc.spec --noconfirm --distpath dist

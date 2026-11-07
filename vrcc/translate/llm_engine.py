@@ -100,12 +100,14 @@ class LlmTranslateEngine:
         """
         self._bus.publish(EngineStateChanged("mt", "loading"))
         try:
-            server = llm_proc.find_server(self._cfg.llm_server_path, self._models_dir)
-            if server is None:
+            servers = llm_proc.find_servers(
+                self._cfg.llm_server_path, self._models_dir
+            )
+            if not servers:
                 raise RuntimeError(
-                    "llama-server was not found. Set translate.llm_server_path "
-                    "in config.json, or put it in the models folder under "
-                    "llama-server."
+                    "llama-server was not found. Download the HY-MT model in "
+                    "the Models window, or set the llama-server path in "
+                    "Settings, Translation."
                 )
             gguf = llm_proc.find_gguf(self._spec, self._models_dir)
             if gguf is None:
@@ -113,20 +115,34 @@ class LlmTranslateEngine:
                     f"The {self._spec.gguf_file} model file is not downloaded."
                 )
             gpu = resolved_device(self._cfg.device, self._cfg.device_index) == "cuda"
-            try:
-                self._start(server, gguf, 99 if gpu else 0)
-            except RuntimeError as exc:
-                if not gpu:
-                    raise
-                logger.warning("llama-server failed on GPU, retrying on CPU: %s", exc)
-                self._bus.publish(EngineStateChanged("mt", "fallback_cpu", str(exc)))
-                self._start(server, gguf, 0)
+            failure = None
+            for server in servers:
+                try:
+                    self._start_best(server, gguf, gpu)
+                    break
+                except RuntimeError as exc:
+                    failure = exc
+                    logger.warning("llama-server %s failed: %s", server, exc)
+            else:
+                raise failure
             self._pool = ThreadPoolExecutor(max_workers=_PARALLEL)
             self._bus.publish(EngineStateChanged("mt", "ready", self._device))
         except Exception as exc:
             self.unload()
             self._bus.publish(EngineStateChanged("mt", "failed", str(exc)))
             raise
+
+    def _start_best(self, server: Path, gguf: Path, gpu: bool) -> None:
+        """Start on the GPU when the build has a GPU backend, retrying once on
+        the CPU; a build without one goes straight to the CPU."""
+        gpu = gpu and llm_proc.gpu_capable(server)
+        try:
+            self._start(server, gguf, 99 if gpu else 0)
+        except RuntimeError as exc:
+            if not gpu:
+                raise
+            self._bus.publish(EngineStateChanged("mt", "fallback_cpu", str(exc)))
+            self._start(server, gguf, 0)
 
     def _start(self, server: Path, gguf: Path, gpu_layers: int) -> None:
         port = llm_proc.free_port()

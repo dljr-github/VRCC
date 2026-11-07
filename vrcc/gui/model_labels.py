@@ -172,7 +172,7 @@ def model_blurb(kind: str, model_id: str) -> str:
             blurb += " · " + tr("personal use only")
         elif spec.family == "llm":
             blurb += " · " + tr(
-                "needs llama-server, not licensed in the EU, UK or South Korea"
+                "not licensed in the EU, UK or South Korea"
             )
         elif spec.family == "m2m100":
             blurb += " · " + tr(

@@ -100,6 +100,7 @@ def models(tmp_path):
     (folder / SPEC.gguf_file).write_bytes(b"gguf")
     server = tmp_path / "llama-server.exe"
     server.write_bytes(b"")
+    (tmp_path / "ggml-cuda.dll").write_bytes(b"")
     return tmp_path, str(server)
 
 
@@ -272,14 +273,71 @@ def test_factory_builds_the_engine_for_the_llm_family(tmp_path):
 def test_server_lookup_order(tmp_path, monkeypatch):
     exe = tmp_path / "custom.exe"
     exe.write_bytes(b"")
-    assert llm_proc.find_server(str(exe), tmp_path) == exe
-    assert llm_proc.find_server(str(tmp_path / "nope.exe"), tmp_path) is None
+    assert llm_proc.find_servers(str(exe), tmp_path) == [exe]
+    assert llm_proc.find_servers(str(tmp_path / "nope.exe"), tmp_path) == []
     monkeypatch.setenv("PATH", "")
-    assert llm_proc.find_server("", tmp_path) is None
-    bundled = tmp_path / "llama-server" / llm_proc._SERVER_NAME
-    bundled.parent.mkdir()
+    assert llm_proc.find_servers("", tmp_path) == []
+    downloaded = tmp_path / "llama-server" / llm_proc._SERVER_NAME
+    downloaded.parent.mkdir()
+    downloaded.write_bytes(b"")
+    assert llm_proc.find_servers("", tmp_path) == [downloaded]
+
+
+def test_frozen_build_resolves_the_bundled_server_after_the_download(
+    tmp_path, monkeypatch
+):
+    app = tmp_path / "app"
+    internal = app / "_internal"
+    bundled = internal / "llama-server" / llm_proc._SERVER_NAME
+    bundled.parent.mkdir(parents=True)
     bundled.write_bytes(b"")
-    assert llm_proc.find_server("", tmp_path) == bundled
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(app / "VRCC.exe"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    models = tmp_path / "models"
+    assert llm_proc.find_servers("", models) == [bundled]
+    downloaded = models / "llama-server" / llm_proc._SERVER_NAME
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(b"")
+    assert llm_proc.find_servers("", models) == [downloaded, bundled]
+    monkeypatch.delattr(sys, "_MEIPASS")
+    (app / "llama-server").mkdir()
+    (app / "llama-server" / llm_proc._SERVER_NAME).write_bytes(b"")
+    assert llm_proc.bundled_dir() == app / "llama-server"
+
+
+def test_unfrozen_run_has_no_bundled_server():
+    assert llm_proc.bundled_dir() is None
+
+
+def test_next_server_is_tried_when_the_first_cannot_start(models, tmp_path, monkeypatch):
+    root, _ = models
+    first = root / "llama-server" / llm_proc._SERVER_NAME
+    first.parent.mkdir()
+    first.write_bytes(b"")
+    second = tmp_path / "onpath" / llm_proc._SERVER_NAME
+    second.parent.mkdir()
+    second.write_bytes(b"")
+    monkeypatch.setattr(llm_proc.shutil, "which", lambda _n: str(second))
+    fake = FakeServer()
+    started = []
+
+    def launch(cmd, log):
+        started.append(cmd[0])
+        if len(started) == 1:
+            dead = FakeProc(fake)
+            dead.alive = False
+            dead.returncode = 9
+            return dead
+        return fake.launch(cmd, log)
+
+    eng = LlmTranslateEngine(
+        SPEC, root, TranslateConfig(device="cpu"), EventBus(), launcher=launch
+    )
+    eng.load()
+    eng.unload()
+    assert started == [str(first), str(second)]
 
 
 def test_gguf_lookup_accepts_the_bench_tool_location(tmp_path):

@@ -19,16 +19,45 @@ _SERVER_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
 _job_handle = None
 
 
-def find_server(configured: str, models_dir: Path) -> Path | None:
-    """The configured path, else ``<models>/llama-server/``, else ``PATH``."""
+def bundled_dir() -> Path | None:
+    """The llama-server folder shipped inside a frozen build, if present."""
+    if not getattr(sys, "frozen", False):
+        return None
+    roots = [Path(sys.executable).resolve().parent]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.insert(0, Path(meipass))
+    for root in roots:
+        if (root / "llama-server" / _SERVER_NAME).is_file():
+            return root / "llama-server"
+    return None
+
+
+def find_servers(configured: str, models_dir: Path) -> list[Path]:
+    """Every usable llama-server, best first.
+
+    An explicit path is the only candidate. Otherwise the downloaded build
+    leads the bundled one: a download only happens when the bundled CPU build
+    is not the right variant for this machine.
+    """
     if configured:
         path = Path(configured).expanduser()
-        return path if path.is_file() else None
-    bundled = Path(models_dir) / "llama-server" / _SERVER_NAME
-    if bundled.is_file():
-        return bundled
-    found = shutil.which("llama-server")
-    return Path(found) if found else None
+        return [path] if path.is_file() else []
+    found = []
+    downloaded = Path(models_dir) / "llama-server" / _SERVER_NAME
+    if downloaded.is_file():
+        found.append(downloaded)
+    bundled = bundled_dir()
+    if bundled is not None:
+        found.append(bundled / _SERVER_NAME)
+    on_path = shutil.which("llama-server")
+    if on_path:
+        found.append(Path(on_path))
+    return found
+
+
+def gpu_capable(server: Path) -> bool:
+    return any((server.parent / f"ggml-{b}.dll").is_file() for b in ("cuda", "vulkan"))
 
 
 def free_port() -> int:

@@ -27,7 +27,8 @@ from huggingface_hub.utils import tqdm as _HfTqdm
 from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
-from vrcc.translate.llm_proc import find_gguf
+from vrcc.translate import llm_release
+from vrcc.translate.llm_proc import find_gguf, find_servers, gpu_capable
 from vrcc.translate.registry import MT_MODELS, MtModelSpec
 
 _MODEL_BIN = "model.bin"
@@ -42,6 +43,16 @@ _PROGRESS_STEP_BYTES = 1024 * 1024
 
 _log = logging.getLogger(__name__)
 _T = TypeVar("_T")
+
+
+def _cuda_eligible() -> bool:
+    from vrcc.core import hardware
+
+    return llm_release.cuda_eligible(
+        hardware.cuda_device_count(),
+        hardware.compute_capability(0),
+        hardware.driver_version(),
+    )
 
 
 @contextlib.contextmanager
@@ -144,9 +155,18 @@ class _ProgressReader:
 
 
 class DownloadManager:
-    def __init__(self, models_dir: Path, bus: EventBus) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        bus: EventBus,
+        llm_server_hint: Callable[[], str] = lambda: "",
+        cuda_probe: Callable[[], bool] | None = None,
+    ) -> None:
         self._models_dir = Path(models_dir)
         self._bus = bus
+        # The configured llama-server path, read live so a Settings edit counts.
+        self._llm_server_hint = llm_server_hint
+        self._cuda_probe = cuda_probe or _cuda_eligible
 
     # -- paths -------------------------------------------------------------
 
@@ -164,9 +184,22 @@ class DownloadManager:
 
     def is_mt_downloaded(self, spec: MtModelSpec) -> bool:
         if spec.family == "llm":
-            return find_gguf(spec, self._models_dir) is not None
+            return (
+                find_gguf(spec, self._models_dir) is not None
+                and self._llm_server_present()
+            )
         d = self.mt_model_dir(spec)
         return (d / _MODEL_BIN).is_file() and (d / spec.spm_file).is_file()
+
+    def _llm_server_present(self) -> bool:
+        """A usable llama-server exists. On a machine that qualifies for the
+        CUDA build, one without a GPU backend (the bundled CPU build) does not
+        count, so the row offers the download that makes the card useful."""
+        hint = self._llm_server_hint()
+        servers = find_servers(hint, self._models_dir)
+        if hint or not servers:
+            return bool(servers)
+        return not self._cuda_probe() or any(gpu_capable(p) for p in servers)
 
     def is_whisper_downloaded(self, model_id: str) -> bool:
         d = self.whisper_model_dir(model_id)
@@ -190,17 +223,19 @@ class DownloadManager:
             return target
 
         if spec.family == "llm":
-            _with_mirror_fallback(
-                lambda: snapshot_download(
-                    repo_id=spec.repo,
-                    allow_patterns=[spec.gguf_file],
-                    local_dir=str(target),
-                    tqdm_class=self._progress_tqdm(spec.id),
+            if find_gguf(spec, self._models_dir) is None:
+                self._fetch_gguf(spec, target)
+            if not self._llm_server_present():
+                variant = "cuda" if self._cuda_probe() else "cpu"
+                llm_release.install(
+                    variant,
+                    self._models_dir,
+                    lambda done, total: self._bus.publish(
+                        DownloadProgress(spec.id, done, total)
+                    ),
                 )
-            )
             self._publish_done(spec.id)
             return target
-
         # Full-repo download (no allow_patterns): CT2 repos vary in filenames,
         # so an over-narrow pattern is riskier than a few extra kB.
         _with_mirror_fallback(
@@ -284,6 +319,16 @@ class DownloadManager:
                 f"{', '.join(missing)}"
             )
 
+    def _fetch_gguf(self, spec: MtModelSpec, target: Path) -> None:
+        _with_mirror_fallback(
+            lambda: snapshot_download(
+                repo_id=spec.repo,
+                allow_patterns=[spec.gguf_file],
+                local_dir=str(target),
+                tqdm_class=self._progress_tqdm(spec.id),
+            )
+        )
+
     # -- delete ------------------------------------------------------------
 
     def delete(self, kind: str, model_id: str) -> None:
@@ -306,6 +351,9 @@ class DownloadManager:
             legacy = self._models_dir / "llm" / spec.repo.replace("/", "--")
             if legacy.exists():
                 shutil.rmtree(legacy)
+            server = self._models_dir / "llama-server"
+            if server.exists():
+                shutil.rmtree(server)
 
     # -- internals ---------------------------------------------------------
 

@@ -31,6 +31,7 @@ from vrcc.gui import (
     settings_language_bias,
     settings_reset,
 )
+from vrcc.gui import settings_llm
 from vrcc.gui.model_labels import mt_display_name, whisper_display_name
 from vrcc.gui.widgets import combo_value, fill_spoken_languages, set_combo_value, no_wheel
 from vrcc.i18n import tr, tr_noop
@@ -268,6 +269,8 @@ def build_translation_page(dlg: "SettingsDialog") -> QWidget:
         hint.setWordWrap(True)
         form.addRow("", hint)
 
+    server_row = settings_llm.add_server_row(dlg, form)
+
     adv = QGroupBox(tr("Advanced (fine-tuning)"))
     adv_form = QFormLayout(adv)
     beam = dlg._spin(1, 10, dlg._cfg.translate.beam_size)
@@ -295,7 +298,7 @@ def build_translation_page(dlg: "SettingsDialog") -> QWidget:
     adv_form.addRow(tr("Block repeats"), norepeat)
     form.addRow(adv)
 
-    dlg._translate_page_widgets = [adv]
+    dlg._translate_page_widgets = [adv, server_row]
     # A combo left disabled because nothing is downloaded must stay disabled,
     # so it only joins the follow-the-toggle set when it has something to offer.
     if mt_specs:

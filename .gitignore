@@ -12,3 +12,4 @@ bench_results/
 .superpowers/
 docs/
 .vscode/
+packaging/_llama/
