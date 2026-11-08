@@ -1,14 +1,14 @@
 """Settings, Translation: the llama-server path for the llama.cpp models.
 
-The row is shown only while the picked translation model is an llm-family one
-or the picked voice model is Qwen3-ASR. The status line says which build the engine would start, so an empty field is
-never a mystery.
+Shown only while the picked translation or voice model runs through
+llama-server. The status line names the build the engine would start.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -28,13 +28,8 @@ if TYPE_CHECKING:
     from vrcc.gui.settings import SettingsDialog
 
 
-def _is_llm(model_id) -> bool:
-    spec = MT_MODELS.get(model_id)
-    return spec is not None and spec.family == "llm"
-
-
-def _is_llama_voice(model_id) -> bool:
-    spec = WHISPER_MODELS.get(model_id)
+def _uses_server(models: dict, model_id) -> bool:
+    spec = models.get(model_id)
     return spec is not None and spec.uses_llama_server
 
 
@@ -69,12 +64,18 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
         return getattr(manager, "models_dir", None) or "."
 
     def refresh() -> None:
+        llm_proc.clear_server_cache()
         found = llm_proc.find_servers(edit.text().strip(), models_dir())
         status.setText(
             tr("Using {path}", path=str(found[0]))
             if found
             else tr("Not found. Download the model in the Models window or browse to it.")
         )
+
+    debounce = QTimer(box)
+    debounce.setSingleShot(True)
+    debounce.setInterval(250)
+    debounce.timeout.connect(refresh)
 
     def pick() -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -84,14 +85,16 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
             edit.setText(path)
 
     dlg._bind_line(edit, dlg._cfg.translate, "llm_server_path")
-    edit.textChanged.connect(lambda _t: refresh())
+    edit.textChanged.connect(lambda _t: debounce.start())
     browse.clicked.connect(pick)
 
     combo = dlg._translate_model_combo
     voice = dlg._model_combo
 
     def sync_visibility() -> None:
-        shown = _is_llm(combo.currentData()) or _is_llama_voice(voice.currentData())
+        shown = _uses_server(MT_MODELS, combo.currentData()) or _uses_server(
+            WHISPER_MODELS, voice.currentData()
+        )
         box.setVisible(shown)
         label = form.labelForField(box)
         if label is not None:

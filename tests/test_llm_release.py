@@ -84,7 +84,6 @@ def test_install_cuda_variant_merges_both_archives_and_replaces_old(tmp_path, fa
     names = {p.name for p in server.parent.iterdir()}
     assert names == {EXE, "ggml-cuda.dll", "cudart64_13.dll"}
     assert server.read_bytes() == b"cuda"
-    assert llm_release.has_cuda(server)
 
 
 def test_a_tampered_download_is_rejected_and_leaves_nothing(tmp_path, fake_release):
@@ -246,6 +245,7 @@ def test_cpu_only_build_never_claims_the_gpu(tmp_path):
 
 def test_settings_row_follows_the_model_and_reports_what_it_found(tmp_path, monkeypatch):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
     QApplication.instance() or QApplication([])
@@ -268,9 +268,11 @@ def test_settings_row_follows_the_model_and_reports_what_it_found(tmp_path, monk
         exe.write_bytes(b"")
         edit.setText(str(exe))
         assert dlg._cfg.translate.llm_server_path == str(exe)
+        QTest.qWait(300)
         status = [l.text() for l in row.findChildren(QLabel)]
         assert any(str(exe) in t for t in status)
         edit.setText(str(tmp_path / "nope.exe"))
+        QTest.qWait(300)
         assert any("Not found" in l.text() for l in row.findChildren(QLabel))
     finally:
         dlg.close()

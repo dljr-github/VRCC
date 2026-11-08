@@ -200,9 +200,12 @@ def test_audio_that_cannot_hold_speech_never_reaches_the_server(
 # -- factory -------------------------------------------------------------------
 
 
-def test_factory_builds_the_engine_and_finds_models_dir(tmp_path):
+def test_factory_builds_the_engine_with_the_given_models_dir(tmp_path):
     folder = tmp_path / "whisper" / REAL.id
-    engine = create_stt_engine(SttConfig(model=REAL.id), folder, EventBus(), server_path="x")
+    engine = create_stt_engine(
+        SttConfig(model=REAL.id), folder, EventBus(),
+        models_dir=tmp_path, server_path="x",
+    )
     assert isinstance(engine, Qwen3LlamaEngine)
     assert engine._models_dir == tmp_path and engine._server_path == "x"
 
@@ -210,6 +213,6 @@ def test_factory_builds_the_engine_and_finds_models_dir(tmp_path):
 def test_factory_honours_an_explicit_model_id(tmp_path):
     engine = create_stt_engine(
         SttConfig(model="small"), tmp_path / "whisper" / REAL.id, EventBus(),
-        model_id=REAL.id,
+        model_id=REAL.id, models_dir=tmp_path,
     )
     assert isinstance(engine, Qwen3LlamaEngine)

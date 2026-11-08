@@ -19,7 +19,7 @@ from vrcc.core import hardware, recommend
 from vrcc.core.bench_tables import LLAMA_STT_VRAM_MB, mt_vram_table, stt_vram_table
 from vrcc.gui import mt_prompts
 from vrcc.i18n import tr
-from vrcc.stt.registry import WHISPER_MODELS
+from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
 from vrcc.translate.llm_prompts import HY_MT_LANGUAGES
 from vrcc.translate.registry import MT_MODELS
 
@@ -164,7 +164,9 @@ def collapsed_target(cfg, model_id: str) -> tuple[str, str] | None:
 def license_prompt(spec) -> str:
     """The terms to confirm before downloading ``spec``, or ``""`` when it
     carries none beyond what its row already says."""
-    if getattr(spec, "uses_llama_server", False):
+    if not spec.uses_llama_server:
+        return ""
+    if isinstance(spec, WhisperSpec):
         return tr(
             "Qwen3-ASR is experimental and licensed Apache-2.0. It runs "
             "through llama.cpp's llama-server, which is downloaded too unless "
@@ -172,8 +174,6 @@ def license_prompt(spec) -> str:
             "card build, 25 MB otherwise). It is built for an NVIDIA graphics "
             "card and runs slower on the processor. Download anyway?"
         )
-    if getattr(spec, "family", "") != "llm":
-        return ""
     return tr(
         "HY-MT1.5 is under the Tencent HY Community License, which does not "
         "apply in the European Union, the United Kingdom or South Korea. It is "
@@ -203,7 +203,7 @@ def row_note(cfg, kind: str, model_id: str, display_name: str, fits: dict) -> st
             )
         )
     spec = MT_MODELS.get(model_id) if kind == "mt" else None
-    if spec is not None and spec.family == "llm":
+    if spec is not None and spec.uses_llama_server:
         for name in cfg.translate.targets:
             if name not in HY_MT_LANGUAGES:
                 notes.append(

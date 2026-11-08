@@ -27,6 +27,10 @@ class MtModelSpec:
     gguf_file: str = ""      # llm family: the one file llama-server loads
     experimental: bool = False  # selectable, never recommended or auto-fetched
 
+    @property
+    def uses_llama_server(self) -> bool:
+        return self.family == "llm"
+
 
 MT_MODELS: dict[str, MtModelSpec] = {
     spec.id: spec
@@ -107,7 +111,7 @@ def lang_token(family: str, lang: Language) -> str:
 
     nllb -> FLORES-200 code (``"jpn_Jpan"``); m2m100 -> ``"__ja__"``; madlad ->
     ``"<2ja>"``; llm -> the display name, since a prompted model has no control
-    token and every language is already distinct. Raises ``ValueError`` for an unknown family.
+    token. Raises ``ValueError`` for an unknown family.
     """
     if family == "nllb":
         return lang.nllb

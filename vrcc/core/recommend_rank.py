@@ -227,13 +227,13 @@ def _validate() -> None:
     """Self-check the tables against the registries (dev-time invariant)."""
     if _FLOOR_WHISPER_ID != PRESETS["cpu"][0]:
         raise ValueError("_FLOOR_WHISPER_ID must match PRESETS['cpu'][0]")
+    rankable = {mid for mid, spec in WHISPER_MODELS.items() if not spec.experimental}
+    recommendable = {mid for mid, spec in MT_MODELS.items() if not spec.experimental}
     for tier in PRESETS:
-        rankable = {mid for mid, spec in WHISPER_MODELS.items() if not spec.experimental}
         if set(WHISPER_PREFERENCE[tier]) != rankable:
             raise ValueError(
                 f"WHISPER_PREFERENCE[{tier!r}] must cover every non-experimental whisper id"
             )
-        recommendable = {mid for mid, spec in MT_MODELS.items() if not spec.experimental}
         if set(MT_PREFERENCE[tier]) != recommendable:
             raise ValueError(
                 f"MT_PREFERENCE[{tier!r}] must cover every non-experimental MT id"

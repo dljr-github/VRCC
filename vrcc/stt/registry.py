@@ -1,28 +1,28 @@
 """Static registry of the speech-to-text models VRCC offers.
 
 Keys are exact model ids (``SttConfig.model`` holds one). The dict keeps its
-historical ``WHISPER_MODELS`` name but now covers three backends:
-faster-whisper models (``backend="whisper"``, ids are faster-whisper model
-ids), NVIDIA NeMo ONNX exports run via the onnx-asr package
-(``backend="onnx_asr"``, downloaded from ``repo``, model architecture in
-``asr_type``), and models driven directly on onnxruntime because onnx-asr has
-no class for them (``backend="sensevoice"``), and Qwen3-ASR GGUF files served by a llama.cpp
-``llama-server`` child process (``backend="qwen3_llama"``). ``tier`` is a coarse
-speed/accuracy class; ``english_only`` marks distil models that must not be
-offered for non-English source languages; ``languages`` (Whisper language
-codes) restricts a model to a language subset (``None`` = no restriction) and
-drives the Settings greying; ``auto_language`` is False for models that cannot
-detect the spoken language themselves (they transcribe as English unless told
-otherwise, so "auto" greys them out); ``reports_language`` is False for models
-that detect the language but cannot tell us which one they heard: the main
-pipeline's "auto" source still tags every result "en" (a fallback the
-translator depends on), while the heard stream's detect_language path
-reports no language at all rather than guess one.
+historical ``WHISPER_MODELS`` name but covers four backends: faster-whisper
+(``backend="whisper"``, ids are faster-whisper model ids), NeMo ONNX exports
+run through onnx-asr (``"onnx_asr"``, downloaded from ``repo``, architecture
+in ``asr_type``), models driven directly on onnxruntime because onnx-asr has
+no class for them (``"sensevoice"``), and Qwen3-ASR GGUF files served by a
+llama.cpp ``llama-server`` child (``"qwen3_llama"``).
+
+``tier`` is a coarse speed/accuracy class. ``english_only`` marks distil models
+that must not be offered for other source languages. ``languages`` (Whisper
+codes) restricts a model to a subset (``None`` = unrestricted) and drives the
+Settings greying. ``auto_language`` is False for models that cannot detect the
+spoken language (they transcribe as English unless told otherwise).
+``reports_language`` is False for models that detect it but cannot say which:
+the main pipeline's "auto" source still tags every result "en" (a fallback the
+translator depends on), while the heard stream's detect_language path reports
+no language rather than guess.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 # Backends that run on onnxruntime rather than CTranslate2. They share two
 # behaviours the GUI and the device resolution key off: greedy decoders (so the
@@ -72,6 +72,19 @@ class WhisperSpec:
     @property
     def uses_llama_server(self) -> bool:
         return self.backend == "qwen3_llama"
+
+    def missing_files(self, model_dir: Path) -> list[str]:
+        """Pinned files absent from ``model_dir`` or not the pinned size, which
+        is how a truncated download shows."""
+        missing = []
+        for name, size in self.files:
+            try:
+                whole = (model_dir / name).stat().st_size == size
+            except OSError:
+                whole = False
+            if not whole:
+                missing.append(name)
+        return missing
 
     @property
     def fixed_decoding(self) -> bool:

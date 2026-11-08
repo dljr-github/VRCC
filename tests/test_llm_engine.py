@@ -200,10 +200,11 @@ def test_gpu_start_failure_falls_back_to_cpu_once(models, monkeypatch):
     seen = []
     bus.subscribe(EngineStateChanged, seen.append)
     fake = FakeServer()
-    launches = []
+    launches, cmds = [], []
 
     def launch(cmd, log):
         launches.append(cmd[cmd.index("--n-gpu-layers") + 1])
+        cmds.append(cmd)
         if len(launches) == 1:
             dead = FakeProc(fake)
             dead.alive = False
@@ -218,6 +219,9 @@ def test_gpu_start_failure_falls_back_to_cpu_once(models, monkeypatch):
     eng.load()
     eng.unload()
     assert launches == ["99", "0"]
+    assert "--device" not in cmds[0]
+    assert cmds[1][cmds[1].index("--device") + 1] == "none"
+    assert "--no-webui" in cmds[1]
     assert [e.state for e in seen] == ["loading", "fallback_cpu", "ready"]
     assert seen[-1].detail == "llama.cpp cpu"
 
@@ -262,6 +266,26 @@ def test_server_that_exits_at_once_fails_cleanly(models):
         EventBus(), launcher=launch,
     )
     with pytest.raises(RuntimeError, match="exited with code 1"):
+        eng.load()
+
+
+def test_a_failed_start_reports_the_last_server_log_line(models):
+    fake = FakeServer()
+
+    def launch(cmd, log):
+        log.write(b"loading\nerror: unable to load model\n")
+        log.flush()
+        dead = FakeProc(fake)
+        dead.alive = False
+        dead.returncode = 1
+        return dead
+
+    root, server = models
+    eng = LlmTranslateEngine(
+        SPEC, root, TranslateConfig(llm_server_path=server, device="cpu"),
+        EventBus(), launcher=launch,
+    )
+    with pytest.raises(RuntimeError, match="exited with code 1: error: unable"):
         eng.load()
 
 
@@ -320,6 +344,7 @@ def test_next_server_is_tried_when_the_first_cannot_start(models, tmp_path, monk
     second.parent.mkdir()
     second.write_bytes(b"")
     monkeypatch.setattr(llm_proc.shutil, "which", lambda _n: str(second))
+    llm_proc.clear_server_cache()
     fake = FakeServer()
     started = []
 

@@ -36,7 +36,16 @@ NAME_TO_CODE = {
     "Filipino": "tl", "Persian": "fa", "Greek": "el", "Hungarian": "hu",
     "Macedonian": "mk", "Romanian": "ro",
 }
-CODE_TO_NAME = {code: name for name, code in reversed(list(NAME_TO_CODE.items()))}
+CODE_TO_NAME = {
+    "zh": "Chinese", "en": "English", "ar": "Arabic", "de": "German",
+    "fr": "French", "es": "Spanish", "pt": "Portuguese", "id": "Indonesian",
+    "it": "Italian", "ko": "Korean", "ru": "Russian", "th": "Thai",
+    "vi": "Vietnamese", "ja": "Japanese", "tr": "Turkish", "hi": "Hindi",
+    "ms": "Malay", "nl": "Dutch", "sv": "Swedish", "da": "Danish",
+    "fi": "Finnish", "pl": "Polish", "cs": "Czech", "tl": "Filipino",
+    "fa": "Persian", "el": "Greek", "hu": "Hungarian", "mk": "Macedonian",
+    "ro": "Romanian",
+}
 
 
 @dataclass(frozen=True)

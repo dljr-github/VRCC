@@ -49,7 +49,7 @@ def _is_cuda_unusable(exc: Exception) -> bool:
     return any(marker in text for marker in _CUDA_FALLBACK_MARKERS)
 
 
-def _maybe(display: str):
+def maybe_language(display: str):
     """The Language behind a display name, or None for one the registry does
     not know (a hand-edited config must not break the warm-up)."""
     try:
@@ -142,7 +142,7 @@ class TranslateEngine:
         target = next(
             (
                 lang
-                for lang in (_maybe(name) for name in self._cfg.targets)
+                for lang in (maybe_language(name) for name in self._cfg.targets)
                 if lang is not None and lang != source
             ),
             get("Japanese"),

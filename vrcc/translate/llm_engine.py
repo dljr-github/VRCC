@@ -11,10 +11,8 @@ Union, the United Kingdom or South Korea. Zero Qt.
 
 from __future__ import annotations
 
-import json
 import logging
 import subprocess
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,6 +22,7 @@ from vrcc.core.events import EngineStateChanged
 from vrcc.core.hardware import resolved_device
 from vrcc.core.languages import Language, get
 from vrcc.translate import llm_proc
+from vrcc.translate.engine import maybe_language
 from vrcc.translate.llm_prompts import (
     SAMPLING,
     collapse_runaway,
@@ -42,23 +41,6 @@ _HEALTH_TIMEOUT_S = 300.0
 _REQUEST_TIMEOUT_S = 60.0
 
 
-def _post_json(url: str, body: dict, timeout: float) -> dict:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def _maybe(display: str):
-    try:
-        return get(display)
-    except KeyError:
-        return None
-
-
 class LlmTranslateEngine:
     """One ``llama-server`` serving one GGUF translation model.
 
@@ -73,7 +55,7 @@ class LlmTranslateEngine:
         models_dir: Path,
         cfg: TranslateConfig,
         bus: EventBus,
-        post=_post_json,
+        post=llm_proc.post_json,
         launcher=llm_proc.start,
     ) -> None:
         self._spec = spec
@@ -85,16 +67,14 @@ class LlmTranslateEngine:
         self._proc: subprocess.Popen | None = None
         self._pool: ThreadPoolExecutor | None = None
         self._base_url: str | None = None
-        self._device: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
     def load(self) -> None:
         """Start the server and wait for it to report the model loaded.
 
-        Publishes ``loading`` then ``ready`` (``detail="llama.cpp gpu"``). A
-        CUDA start that fails is retried once on the CPU (``fallback_cpu``);
-        a missing binary or model publishes ``failed`` and re-raises.
+        Publishes ``loading`` then ``ready``; a missing binary or model
+        publishes ``failed`` and re-raises.
         """
         self._bus.publish(EngineStateChanged("mt", "loading"))
         try:
@@ -113,61 +93,26 @@ class LlmTranslateEngine:
                     f"The {self._spec.gguf_file} model file is not downloaded."
                 )
             gpu = resolved_device(self._cfg.device, self._cfg.device_index) == "cuda"
-            failure = None
-            for server in servers:
-                try:
-                    self._start_best(server, gguf, gpu)
-                    break
-                except RuntimeError as exc:
-                    failure = exc
-                    logger.warning("llama-server %s failed: %s", server, exc)
-            else:
-                raise failure
+            running = llm_proc.start_best(
+                servers, gguf, gpu, bus=self._bus, channel="mt",
+                ctx_size=_CTX_PER_SLOT * _PARALLEL,
+                build_cmd=lambda _gpu: ["--parallel", str(_PARALLEL)],
+                launcher=self._launcher, health_timeout=_HEALTH_TIMEOUT_S,
+            )
+            self._proc = running.proc
+            self._base_url = running.base_url
             self._pool = ThreadPoolExecutor(max_workers=_PARALLEL)
-            self._bus.publish(EngineStateChanged("mt", "ready", self._device))
+            self._bus.publish(EngineStateChanged("mt", "ready", running.device))
         except Exception as exc:
             self.unload()
             self._bus.publish(EngineStateChanged("mt", "failed", str(exc)))
             raise
 
-    def _start_best(self, server: Path, gguf: Path, gpu: bool) -> None:
-        """Start on the GPU when the build has a GPU backend, retrying once on
-        the CPU; a build without one goes straight to the CPU."""
-        gpu = gpu and llm_proc.gpu_capable(server)
-        try:
-            self._start(server, gguf, 99 if gpu else 0)
-        except RuntimeError as exc:
-            if not gpu:
-                raise
-            self._bus.publish(EngineStateChanged("mt", "fallback_cpu", str(exc)))
-            self._start(server, gguf, 0)
-
-    def _start(self, server: Path, gguf: Path, gpu_layers: int) -> None:
-        port = llm_proc.free_port()
-        self._base_url = f"http://127.0.0.1:{port}"
-        cmd = [
-            str(server), "-m", str(gguf),
-            "--host", "127.0.0.1", "--port", str(port),
-            "--parallel", str(_PARALLEL),
-            "--ctx-size", str(_CTX_PER_SLOT * _PARALLEL),
-            "--n-gpu-layers", str(gpu_layers),
-        ]
-        try:
-            self._proc = self._launcher(cmd, subprocess.DEVNULL)
-        except OSError as exc:
-            raise RuntimeError(f"llama-server could not be started: {exc}") from exc
-        try:
-            llm_proc.wait_healthy(self._proc, self._base_url, _HEALTH_TIMEOUT_S)
-        except Exception:
-            self._stop_process()
-            raise
-        self._device = "llama.cpp gpu" if gpu_layers else "llama.cpp cpu"
-
     def warm_up(self) -> None:
         """One throwaway translation; a failure means the server is unhealthy."""
         source = get("English")
         target = next(
-            (t for t in (_maybe(n) for n in self._cfg.targets)
+            (t for t in (maybe_language(n) for n in self._cfg.targets)
              if t is not None and t != source and supports(t)),
             get("Japanese"),
         )

@@ -174,7 +174,7 @@ def model_blurb(kind: str, model_id: str) -> str:
         # one of them would steer the user without telling them what it costs.
         if "NC" in spec.license:
             blurb += " · " + tr("personal use only")
-        elif spec.family == "llm":
+        elif spec.uses_llama_server:
             blurb += " · " + tr(
                 "not licensed in the EU, UK or South Korea"
             )

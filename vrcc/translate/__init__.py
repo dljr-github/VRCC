@@ -17,7 +17,7 @@ def create_mt_engine(
     translate contract. Imports lazily so building the stack never pulls a
     native runtime early.
     """
-    if spec.family == "llm":
+    if spec.uses_llama_server:
         from vrcc.translate.llm_engine import LlmTranslateEngine
 
         return LlmTranslateEngine(spec, models_dir, cfg, bus)

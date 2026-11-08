@@ -19,12 +19,9 @@ when auto heard something else. Zero Qt.
 
 from __future__ import annotations
 
-import json
 import logging
 import subprocess
-import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -47,7 +44,6 @@ _HEALTH_TIMEOUT_S = 300.0
 _REQUEST_TIMEOUT_S = 60.0
 # The first audio request after a fresh install compiles CUDA kernels.
 _WARM_UP_TIMEOUT_S = 300.0
-_WARM_UP_SAMPLES = proto.SAMPLE_RATE
 
 # Below 0.1 s the encoder has nothing to read.
 _MIN_SAMPLES = proto.SAMPLE_RATE // 10
@@ -59,16 +55,6 @@ _MIN_PEAK = 1e-3
 # text. The 0.6B model is more confident on noise: 3 of 120 speech cuts
 # dropped, 11 of 47 lead-ins kept (some of those are a quiet sentence start).
 _MIN_MEAN_LOGPROB = -0.4
-
-
-def _post_json(url: str, body: dict, timeout: float) -> dict:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
 
 
 class Qwen3LlamaEngine:
@@ -97,20 +83,16 @@ class Qwen3LlamaEngine:
         self._server_path = server_path
         self._launcher = launcher
         self._proc: subprocess.Popen | None = None
-        self._log = None
         self._base_url: str | None = None
         self._marker = ""
-        self._device: str | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
     def load(self) -> None:
         """Start the server and wait for the model to load.
 
-        Publishes ``loading`` then ``ready`` (``detail="llama.cpp gpu"`` or
-        ``"llama.cpp cpu"``). A CUDA start that fails is retried once on the
-        CPU (``fallback_cpu``). A missing binary or file publishes ``failed``
-        and re-raises.
+        Publishes ``loading`` then ``ready``; a missing binary or file
+        publishes ``failed`` and re-raises.
         """
         self._bus.publish(EngineStateChanged("stt", "loading"))
         try:
@@ -125,101 +107,55 @@ class Qwen3LlamaEngine:
             gpu = resolved_device(
                 self._cfg.device, self._cfg.device_index, self._spec.id
             ) == "cuda"
-            failure = None
-            for server in servers:
-                try:
-                    self._start_best(server, model, mmproj, gpu)
-                    break
-                except RuntimeError as exc:
-                    failure = exc
-                    logger.warning("llama-server %s failed: %s", server, exc)
-            else:
-                raise failure
-            self._bus.publish(EngineStateChanged("stt", "ready", self._device))
+            running = llm_proc.start_best(
+                servers, model, gpu, bus=self._bus, channel="stt",
+                ctx_size=_CONTEXT,
+                build_cmd=lambda use_gpu: self._extra_args(mmproj, use_gpu),
+                launcher=self._launcher, probe=self._fetch_marker,
+                health_timeout=_HEALTH_TIMEOUT_S,
+            )
+            self._proc = running.proc
+            self._base_url = running.base_url
+            self._bus.publish(EngineStateChanged("stt", "ready", running.device))
         except Exception as exc:
             self.unload()
             self._bus.publish(EngineStateChanged("stt", "failed", str(exc)))
             raise
 
     def _files(self) -> tuple[Path, Path]:
-        paths = []
-        for name, size in self._spec.files:
-            path = self._model_dir / name
-            if not path.is_file() or path.stat().st_size != size:
-                raise RuntimeError(
-                    f"{name} is missing or incomplete in {self._model_dir}; "
-                    "download the model again in the Models window."
-                )
-            paths.append(path)
-        return paths[0], paths[1]
+        missing = self._spec.missing_files(self._model_dir)
+        if missing:
+            raise RuntimeError(
+                f"{missing[0]} is missing or incomplete in {self._model_dir}; "
+                "download the model again in the Models window."
+            )
+        model, mmproj = (self._model_dir / name for name, _size in self._spec.files)
+        return model, mmproj
 
-    def _start_best(self, server: Path, model: Path, mmproj: Path, gpu: bool) -> None:
-        gpu = gpu and llm_proc.gpu_capable(server)
-        try:
-            self._start(server, model, mmproj, gpu)
-        except RuntimeError as exc:
-            if not gpu:
-                raise
-            self._bus.publish(EngineStateChanged("stt", "fallback_cpu", str(exc)))
-            self._start(server, model, mmproj, False)
-
-    def _start(self, server: Path, model: Path, mmproj: Path, gpu: bool) -> None:
-        port = llm_proc.free_port()
-        self._base_url = f"http://127.0.0.1:{port}"
-        cmd = [
-            str(server), "-m", str(model), "--mmproj", str(mmproj),
-            "--host", "127.0.0.1", "--port", str(port), "--no-webui",
-            "--parallel", "1", "--ctx-size", str(_CONTEXT),
-            "--n-gpu-layers", "99" if gpu else "0",
-        ]
+    def _extra_args(self, mmproj: Path, gpu: bool) -> list[str]:
+        args = ["--mmproj", str(mmproj), "--parallel", "1"]
         if not gpu:
-            cmd += ["--no-mmproj-offload"]
-            if llm_proc.gpu_capable(server):
-                cmd += ["--device", "none"]
+            args.append("--no-mmproj-offload")
         if self._cfg.cpu_threads > 0:
-            cmd += ["--threads", str(self._cfg.cpu_threads)]
-        self._log = tempfile.TemporaryFile()
-        try:
-            self._proc = self._launcher(cmd, self._log)
-        except OSError as exc:
-            self._close_log()
-            raise RuntimeError(f"llama-server could not be started: {exc}") from exc
-        try:
-            llm_proc.wait_healthy(self._proc, self._base_url, _HEALTH_TIMEOUT_S)
-            self._marker = self._fetch_marker()
-        except Exception as exc:
-            detail = self._log_tail()
-            self._stop_process()
-            raise RuntimeError(f"{exc}{': ' + detail if detail else ''}") from exc
-        self._device = "llama.cpp gpu" if gpu else "llama.cpp cpu"
+            args += ["--threads", str(self._cfg.cpu_threads)]
+        return args
 
-    def _fetch_marker(self) -> str:
-        """The placeholder the server wants where the audio goes. Without it the
-        server answers 400 'Failed to tokenize prompt'."""
-        with urllib.request.urlopen(f"{self._base_url}/props", timeout=10) as resp:
-            marker = json.loads(resp.read().decode("utf-8")).get("media_marker")
+    def _fetch_marker(self, base_url: str) -> None:
+        """Read the placeholder the server wants where the audio goes. Without
+        it the server answers 400 'Failed to tokenize prompt'."""
+        marker = llm_proc.get_json(f"{base_url}/props", 10).get("media_marker")
         if not marker:
             raise RuntimeError(
                 "llama-server reports no media marker; it was built without audio input"
             )
-        return marker
-
-    def _log_tail(self) -> str:
-        if self._log is None:
-            return ""
-        try:
-            self._log.seek(0)
-            lines = self._log.read().decode("utf-8", "replace").strip().splitlines()
-        except (OSError, ValueError):
-            return ""
-        return lines[-1][:300] if lines else ""
+        self._marker = marker
 
     def warm_up(self) -> None:
         """Decode one second of low noise to compile kernels and fill the
         allocator. The reply is ignored; a failure means the engine is unhealthy."""
         rng = np.random.default_rng(0)
-        noise = (rng.standard_normal(_WARM_UP_SAMPLES) * 0.01).astype(np.float32)
-        self._decode(noise, None, _WARM_UP_TIMEOUT_S)
+        noise = (rng.standard_normal(proto.SAMPLE_RATE) * 0.01).astype(np.float32)
+        self.decode_raw(noise, None, _WARM_UP_TIMEOUT_S)
 
     def unload(self) -> None:
         """Stop the server. Safe to call when not loaded."""
@@ -230,12 +166,6 @@ class Qwen3LlamaEngine:
         if self._proc is not None:
             llm_proc.stop(self._proc)
             self._proc = None
-        self._close_log()
-
-    def _close_log(self) -> None:
-        if self._log is not None:
-            self._log.close()
-            self._log = None
 
     # -- transcription -------------------------------------------------------
 
@@ -274,10 +204,10 @@ class Qwen3LlamaEngine:
         if len(samples) < _MIN_SAMPLES:
             decision.verdict = "too_short"
             return None
-        if float(np.max(np.abs(samples))) < _MIN_PEAK:
+        if max(samples.max(), -samples.min()) < _MIN_PEAK:
             decision.verdict = "silent"
             return None
-        reply = self._decode(samples, None)
+        reply = self.decode_raw(samples, None)
         code = proto.NAME_TO_CODE.get(reply.language) if reply.language else None
         decision.language = code
         decision.avg_logprob = reply.mean_logprob
@@ -294,7 +224,7 @@ class Qwen3LlamaEngine:
         pinned = None if detect_language else self._pinned_code()
         if pinned is not None and code != pinned:
             started = time.perf_counter()
-            forced = self._decode(samples, proto.CODE_TO_NAME[pinned])
+            forced = self.decode_raw(samples, proto.CODE_TO_NAME[pinned])
             decision.redecode_s = time.perf_counter() - started
             if forced.truncated or not forced.text:
                 decision.verdict = "empty"
@@ -325,10 +255,10 @@ class Qwen3LlamaEngine:
         code = get(source).whisper
         return code if code in (self._spec.languages or ()) else None
 
-    def _decode(
+    def decode_raw(
         self, samples: np.ndarray, forced: str | None,
         timeout: float = _REQUEST_TIMEOUT_S,
     ) -> proto.Reply:
         body = proto.request_body(self._marker, samples, forced)
-        reply = _post_json(f"{self._base_url}/completion", body, timeout)
+        reply = llm_proc.post_json(f"{self._base_url}/completion", body, timeout)
         return proto.parse_reply(reply, forced)

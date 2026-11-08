@@ -77,10 +77,6 @@ def cuda_eligible(
         return False
 
 
-def has_cuda(server: Path) -> bool:
-    return (server.parent / "ggml-cuda.dll").is_file()
-
-
 def download_verified(name: str, dest: Path, progress: Progress, done: int, total: int) -> None:
     """Stream one pinned asset to ``dest``; raises if size or hash differ."""
     size, digest = ASSETS[name]

@@ -83,14 +83,14 @@ def _write_files(target, spec, short=None):
             fh.truncate(size - 1 if name == short else size)
 
 
-def _manager(tmp_path, monkeypatch):
+def _manager(make_dm, monkeypatch):
     monkeypatch.setenv("PATH", "")
-    return DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    return make_dm()
 
 
-def test_downloaded_needs_both_whole_files_and_a_server(tmp_path, monkeypatch, server_dir):
+def test_downloaded_needs_both_whole_files_and_a_server(tmp_path, monkeypatch, server_dir, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
-    dm = _manager(tmp_path, monkeypatch)
+    dm = _manager(make_dm, monkeypatch)
     target = dm.whisper_model_dir(spec.id)
     assert not dm.is_whisper_downloaded(spec.id)
     _write_files(target, spec, short=spec.files[0][0])
@@ -102,18 +102,18 @@ def test_downloaded_needs_both_whole_files_and_a_server(tmp_path, monkeypatch, s
 
 
 def test_a_cpu_server_does_not_count_on_a_machine_that_qualifies_for_cuda(
-    tmp_path, monkeypatch, server_dir
+    tmp_path, monkeypatch, server_dir, make_dm
 ):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: True)
+    dm = make_dm(cuda=True)
     _write_files(dm.whisper_model_dir(spec.id), spec)
     assert not dm.is_whisper_downloaded(spec.id)
     (server_dir / "ggml-cuda.dll").write_bytes(b"")
     assert dm.is_whisper_downloaded(spec.id)
 
 
-def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkeypatch):
+def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkeypatch, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
     calls, installs = [], []
     events = []
@@ -127,7 +127,7 @@ def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkey
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
     monkeypatch.setattr(manager.llm_release, "install", lambda *a: installs.append(a))
-    dm = DownloadManager(tmp_path, bus, cuda_probe=lambda: True)
+    dm = make_dm(bus, cuda=True)
     dm.ensure_whisper(spec.id)
     (call,) = calls
     assert call["repo_id"] == spec.repo and call["revision"] == spec.revision
@@ -136,18 +136,18 @@ def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkey
     assert events[-1].done
 
 
-def test_ensure_whisper_skips_what_is_already_whole(tmp_path, monkeypatch, server_dir):
+def test_ensure_whisper_skips_what_is_already_whole(tmp_path, monkeypatch, server_dir, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     calls = []
     monkeypatch.setattr(manager, "snapshot_download", lambda **kw: calls.append(kw))
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    dm = make_dm()
     _write_files(dm.whisper_model_dir(spec.id), spec)
     dm.ensure_whisper(spec.id)
     assert calls == []
 
 
-def test_ensure_whisper_refetches_only_the_short_file(tmp_path, monkeypatch, server_dir):
+def test_ensure_whisper_refetches_only_the_short_file(tmp_path, monkeypatch, server_dir, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     calls = []
@@ -157,27 +157,27 @@ def test_ensure_whisper_refetches_only_the_short_file(tmp_path, monkeypatch, ser
         _write_files(tmp_path / "whisper" / spec.id, spec)
 
     monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    dm = make_dm()
     _write_files(dm.whisper_model_dir(spec.id), spec, short=spec.files[1][0])
     dm.ensure_whisper(spec.id)
     assert calls[0]["allow_patterns"] == [spec.files[1][0]]
 
 
-def test_a_file_of_the_wrong_size_after_download_is_an_error(tmp_path, monkeypatch):
+def test_a_file_of_the_wrong_size_after_download_is_an_error(tmp_path, monkeypatch, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr(
         manager, "snapshot_download",
         lambda **kw: _write_files(tmp_path / "whisper" / spec.id, spec, short=spec.files[0][0]),
     )
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    dm = make_dm()
     with pytest.raises(RuntimeError, match="wrong size"):
         dm.ensure_whisper(spec.id)
 
 
-def test_deleting_the_model_keeps_the_shared_server(tmp_path, monkeypatch, server_dir):
+def test_deleting_the_model_keeps_the_shared_server(tmp_path, monkeypatch, server_dir, make_dm):
     spec = WHISPER_MODELS[IDS[1]]
-    dm = _manager(tmp_path, monkeypatch)
+    dm = _manager(make_dm, monkeypatch)
     _write_files(dm.whisper_model_dir(spec.id), spec)
     dm.delete("whisper", spec.id)
     assert not dm.whisper_model_dir(spec.id).exists()
@@ -237,12 +237,12 @@ def test_languages_outside_the_measured_four_are_unsupported(source, unsupported
     assert model_prompts.unsupported_stored_language(cfg) is unsupported
 
 
-def test_deleting_hy_mt_keeps_the_server_qwen_still_needs(tmp_path, monkeypatch, server_dir):
+def test_deleting_hy_mt_keeps_the_server_qwen_still_needs(tmp_path, monkeypatch, server_dir, make_dm):
     from vrcc.translate.registry import MT_MODELS
 
     spec = WHISPER_MODELS[IDS[1]]
     hy = MT_MODELS["hy-mt1.5-1.8b-q4"]
-    dm = _manager(tmp_path, monkeypatch)
+    dm = _manager(make_dm, monkeypatch)
     _write_files(dm.whisper_model_dir(spec.id), spec)
     (tmp_path / "mt" / hy.id).mkdir(parents=True)
     dm.delete("mt", hy.id)

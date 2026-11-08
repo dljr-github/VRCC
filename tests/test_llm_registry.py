@@ -43,12 +43,12 @@ def test_llm_tokens_are_display_names_and_never_collapse():
     assert [t.display for t in out] == ["Chinese Simplified", "Chinese Traditional"]
 
 
-def test_manager_sees_the_gguf_in_either_location(tmp_path, monkeypatch):
+def test_manager_sees_the_gguf_in_either_location(tmp_path, monkeypatch, make_dm):
     monkeypatch.setenv("PATH", "")
     server = tmp_path / "llama-server" / "llama-server.exe"
     server.parent.mkdir()
     server.write_bytes(b"")
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    dm = make_dm()
     assert not dm.is_mt_downloaded(SPEC)
     bench = tmp_path / "llm" / "tencent--HY-MT1.5-1.8B-GGUF"
     bench.mkdir(parents=True)
@@ -64,7 +64,7 @@ def test_manager_sees_the_gguf_in_either_location(tmp_path, monkeypatch):
     assert dm.is_mt_downloaded(SPEC)
 
 
-def test_ensure_mt_fetches_only_the_gguf(tmp_path, monkeypatch):
+def test_ensure_mt_fetches_only_the_gguf(tmp_path, monkeypatch, make_dm):
     from vrcc.download import manager
 
     calls = []
@@ -77,7 +77,7 @@ def test_ensure_mt_fetches_only_the_gguf(tmp_path, monkeypatch):
 
     monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
     monkeypatch.setattr(manager.llm_release, "install", lambda *a: None)
-    dm = DownloadManager(tmp_path, EventBus(), cuda_probe=lambda: False)
+    dm = make_dm()
     dm.ensure_mt(SPEC)
     assert calls[0]["allow_patterns"] == [SPEC.gguf_file]
     assert calls[0]["repo_id"] == SPEC.repo

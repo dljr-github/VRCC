@@ -28,7 +28,9 @@ from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
 from vrcc.translate import llm_release
-from vrcc.translate.llm_proc import find_gguf, find_servers, gpu_capable
+from vrcc.translate.llm_proc import (
+    clear_server_cache, find_gguf, find_servers, gguf_dirs, gpu_capable,
+)
 from vrcc.translate.registry import MT_MODELS, MtModelSpec
 
 _MODEL_BIN = "model.bin"
@@ -107,8 +109,6 @@ def _required_files(spec: WhisperSpec) -> list[str]:
     set and then reports as never-downloaded forever.
     """
     suffix = f".{spec.quantization}" if spec.quantization else ""
-    if spec.uses_llama_server:
-        return [name for name, _size in spec.files]
     if spec.backend == "sensevoice":
         return [f"model{suffix}.onnx", "tokens.txt"]
     # onnx_asr: the NeMo transducer exports split into encoder + decoder_joint.
@@ -185,7 +185,7 @@ class DownloadManager:
     # -- presence checks ---------------------------------------------------
 
     def is_mt_downloaded(self, spec: MtModelSpec) -> bool:
-        if spec.family == "llm":
+        if spec.uses_llama_server:
             return (
                 find_gguf(spec, self._models_dir) is not None
                 and self._llm_server_present()
@@ -207,11 +207,7 @@ class DownloadManager:
         d = self.whisper_model_dir(model_id)
         spec = WHISPER_MODELS.get(model_id)
         if spec is not None and spec.uses_llama_server:
-            # The pinned byte sizes catch a truncated file.
-            return all(
-                (d / name).is_file() and (d / name).stat().st_size == size
-                for name, size in spec.files
-            ) and self._llm_server_present()
+            return not spec.missing_files(d) and self._llm_server_present()
         if spec is not None and spec.backend != "whisper":
             return all((d / name).is_file() for name in _required_files(spec))
         return (d / _MODEL_BIN).is_file()
@@ -230,7 +226,7 @@ class DownloadManager:
             self._publish_done(spec.id)
             return target
 
-        if spec.family == "llm":
+        if spec.uses_llama_server:
             if find_gguf(spec, self._models_dir) is None:
                 self._fetch_gguf(spec, target)
             self._ensure_llm_server(spec.id)
@@ -335,38 +331,31 @@ class DownloadManager:
                 DownloadProgress(model_id, done, total)
             ),
         )
+        clear_server_cache()
 
     def _fetch_qwen3(self, spec: WhisperSpec, target: Path) -> None:
-        """Fetch the pinned revision's two files, skipping any already whole."""
-        wanted = [
-            name for name, size in spec.files
-            if not (
-                (target / name).is_file() and (target / name).stat().st_size == size
-            )
-        ]
+        """Fetch the pinned revision's files, skipping any already whole."""
+        wanted = spec.missing_files(target)
         if wanted:
-            _with_mirror_fallback(
-                lambda: snapshot_download(
-                    repo_id=spec.repo,
-                    revision=spec.revision,
-                    local_dir=str(target),
-                    allow_patterns=wanted,
-                    tqdm_class=self._progress_tqdm(spec.id),
-                )
-            )
-        for name, size in spec.files:
-            if (target / name).stat().st_size != size:
+            self._snapshot(spec, target, wanted, revision=spec.revision)
+            left = spec.missing_files(target)
+            if left:
                 raise RuntimeError(
-                    f"{name} downloaded with the wrong size; try the download again."
+                    f"{', '.join(left)} downloaded with the wrong size; "
+                    "try the download again."
                 )
 
     def _fetch_gguf(self, spec: MtModelSpec, target: Path) -> None:
+        self._snapshot(spec, target, [spec.gguf_file])
+
+    def _snapshot(self, spec, target: Path, patterns: list[str], **extra) -> None:
         _with_mirror_fallback(
             lambda: snapshot_download(
                 repo_id=spec.repo,
-                allow_patterns=[spec.gguf_file],
                 local_dir=str(target),
+                allow_patterns=patterns,
                 tqdm_class=self._progress_tqdm(spec.id),
+                **extra,
             )
         )
 
@@ -387,14 +376,15 @@ class DownloadManager:
         if target.exists():
             shutil.rmtree(target)
         spec = MT_MODELS.get(model_id) if kind == "mt" else None
-        if spec is not None and spec.family == "llm":
+        if spec is not None and spec.uses_llama_server:
             # The bench tool's copy would otherwise keep the row "downloaded".
-            legacy = self._models_dir / "llm" / spec.repo.replace("/", "--")
-            if legacy.exists():
-                shutil.rmtree(legacy)
+            for folder in gguf_dirs(spec, self._models_dir):
+                if folder.exists():
+                    shutil.rmtree(folder)
             server = self._models_dir / "llama-server"
             if server.exists() and not self._voice_model_needs_server():
                 shutil.rmtree(server)
+                clear_server_cache()
 
     # -- internals ---------------------------------------------------------
 
@@ -402,7 +392,7 @@ class DownloadManager:
         """Whether a downloaded Qwen3-ASR model still depends on the shared
         llama-server folder."""
         return any(
-            all((self.whisper_model_dir(s.id) / name).is_file() for name, _ in s.files)
+            not s.missing_files(self.whisper_model_dir(s.id))
             for s in WHISPER_MODELS.values()
             if s.uses_llama_server
         )

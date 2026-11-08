@@ -32,8 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from vrcc.core.bus import EventBus  # noqa: E402
 from vrcc.core.config import SttConfig  # noqa: E402
 from vrcc.stt import create_stt_engine  # noqa: E402
+from vrcc.stt.qwen3_protocol import SAMPLE_RATE  # noqa: E402
 
-SAMPLE_RATE = 16000
 CUT = int(1.8 * SAMPLE_RATE)
 LOCALES = {"ja": "ja_jp", "ko": "ko_kr", "zh": "cmn_hans_cn"}
 THRESHOLDS = (-0.3, -0.4, -0.5, -0.6, -0.8)
@@ -100,16 +100,17 @@ def main() -> None:
     model_id = f"qwen3-asr-{args.size}-q8"
     cfg = SttConfig(model=model_id, device="cuda", source_language="auto")
     engine = create_stt_engine(
-        cfg, args.models_dir / "whisper" / model_id, EventBus(), server_path=args.server
+        cfg, args.models_dir / "whisper" / model_id, EventBus(),
+        models_dir=args.models_dir, server_path=args.server
     )
     engine.load()
     try:
         engine.warm_up()
         speech, lead_in, synthetic = build_sets(args.fleurs, args.clips)
-        speech_means = summarise("speech", [engine._decode(a, None) for a in speech])
-        lead_means = summarise("lead-in", [engine._decode(a, None) for a in lead_in])
+        speech_means = summarise("speech", [engine.decode_raw(a, None) for a in speech])
+        lead_means = summarise("lead-in", [engine.decode_raw(a, None) for a in lead_in])
         for label, clips in synthetic.items():
-            summarise(label, [engine._decode(a, None) for a in clips])
+            summarise(label, [engine.decode_raw(a, None) for a in clips])
         for t in THRESHOLDS:
             print(f"gate {t}: speech dropped {sum(m < t for m in speech_means)}"
                   f"/{len(speech_means)}, lead-in text kept "

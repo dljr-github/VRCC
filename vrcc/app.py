@@ -293,6 +293,7 @@ def run(
             return (
                 create_stt_engine(
                     cfg.stt, model_dir, bus, model_id=target_id,
+                    models_dir=paths.models_dir,
                     server_path=cfg.translate.llm_server_path,
                 ),
                 target_id,

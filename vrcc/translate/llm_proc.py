@@ -7,16 +7,26 @@ even when the app is killed without running its exit hooks. Zero Qt.
 from __future__ import annotations
 
 import atexit
+import functools
+import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import weakref
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
+
+from vrcc.core.events import EngineStateChanged
+
+logger = logging.getLogger("vrcc.translate.llm_proc")
 
 _SERVER_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
 _job_handle = None
@@ -36,6 +46,18 @@ def bundled_dir() -> Path | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _on_path() -> str | None:
+    """``which`` is a PATH x PATHEXT stat scan on Windows, too slow to repeat
+    on every Models-window render. Call :func:`clear_server_cache` after an
+    install, a delete or a change of the configured path."""
+    return shutil.which("llama-server")
+
+
+def clear_server_cache() -> None:
+    _on_path.cache_clear()
+
+
 def find_servers(configured: str, models_dir: Path) -> list[Path]:
     """Every usable llama-server, best first.
 
@@ -53,7 +75,7 @@ def find_servers(configured: str, models_dir: Path) -> list[Path]:
     bundled = bundled_dir()
     if bundled is not None:
         found.append(bundled / _SERVER_NAME)
-    on_path = shutil.which("llama-server")
+    on_path = _on_path()
     if on_path:
         found.append(Path(on_path))
     return found
@@ -150,22 +172,39 @@ def start(cmd: list[str], log) -> subprocess.Popen:
     return proc
 
 
+def post_json(url: str, body: dict, timeout: float) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def get_json(url: str, timeout: float) -> dict:
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def wait_healthy(proc, base_url: str, timeout_s: float) -> None:
     """Block until ``/health`` answers 200 (503 while the model loads).
 
-    Raises ``RuntimeError`` if the process exits first or the deadline passes.
+    Polls every 50 ms for the first 3 s, where a warm start answers, then every
+    250 ms. Raises ``RuntimeError`` if the process exits first or the deadline
+    passes.
     """
-    deadline = time.monotonic() + timeout_s
+    start = time.monotonic()
+    deadline = start + timeout_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"llama-server exited with code {proc.returncode}")
         try:
-            with urllib.request.urlopen(f"{base_url}/health", timeout=2) as r:
-                if r.status == 200:
-                    return
-        except (urllib.error.URLError, OSError):
+            get_json(f"{base_url}/health", 2)
+            return
+        except (urllib.error.URLError, OSError, ValueError):
             pass
-        time.sleep(0.25)
+        time.sleep(0.05 if time.monotonic() - start < 3.0 else 0.25)
     raise RuntimeError("llama-server did not become ready in time")
 
 
@@ -180,15 +219,99 @@ def stop(proc: subprocess.Popen) -> None:
     _live.discard(proc)
 
 
-def find_gguf(spec, models_dir: Path) -> Path | None:
-    """The model file under ``<models>/mt/<id>``, else under ``<models>/llm``
-    where tools/bench_llm_mt.py leaves its download."""
+def gguf_dirs(spec, models_dir: Path) -> list[Path]:
+    """Where a GGUF translation model may live: its own folder, then the one
+    tools/bench_llm_mt.py leaves its download in."""
     root = Path(models_dir)
-    for folder in (
-        root / "mt" / spec.id,
-        root / "llm" / spec.repo.replace("/", "--"),
-    ):
+    return [root / "mt" / spec.id, root / "llm" / spec.repo.replace("/", "--")]
+
+
+def find_gguf(spec, models_dir: Path) -> Path | None:
+    for folder in gguf_dirs(spec, models_dir):
         path = folder / spec.gguf_file
         if path.is_file():
             return path
     return None
+
+
+@dataclass
+class Running:
+    proc: subprocess.Popen
+    base_url: str
+    device: str
+
+
+def _log_tail(log) -> str:
+    try:
+        log.seek(0)
+        lines = log.read().decode("utf-8", "replace").strip().splitlines()
+    except (OSError, ValueError):
+        return ""
+    return lines[-1][:300] if lines else ""
+
+
+def _start_once(
+    server: Path, model: Path, gpu: bool, *, ctx_size: int,
+    build_cmd: Callable[[bool], list[str]], launcher, probe, health_timeout: float,
+) -> Running:
+    port = free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    cmd = [
+        str(server), "-m", str(model),
+        "--host", "127.0.0.1", "--port", str(port), "--no-webui",
+        "--ctx-size", str(ctx_size), "--n-gpu-layers", "99" if gpu else "0",
+        *build_cmd(gpu),
+    ]
+    if not gpu and gpu_capable(server):
+        cmd += ["--device", "none"]
+    with tempfile.TemporaryFile() as log:
+        try:
+            proc = launcher(cmd, log)
+        except OSError as exc:
+            raise RuntimeError(f"llama-server could not be started: {exc}") from exc
+        try:
+            wait_healthy(proc, base_url, health_timeout)
+            if probe is not None:
+                probe(base_url)
+        except Exception as exc:
+            detail = _log_tail(log)
+            stop(proc)
+            raise RuntimeError(f"{exc}{': ' + detail if detail else ''}") from exc
+    return Running(proc, base_url, "llama.cpp gpu" if gpu else "llama.cpp cpu")
+
+
+def _start_server(server: Path, model: Path, want_gpu: bool, bus, channel: str, **kwargs):
+    gpu = want_gpu and gpu_capable(server)
+    try:
+        return _start_once(server, model, gpu, **kwargs)
+    except RuntimeError as exc:
+        if not gpu:
+            raise
+        bus.publish(EngineStateChanged(channel, "fallback_cpu", str(exc)))
+        return _start_once(server, model, False, **kwargs)
+
+
+def start_best(
+    servers: list[Path], model: Path, want_gpu: bool, *, bus, channel: str,
+    ctx_size: int, build_cmd: Callable[[bool], list[str]], launcher=start,
+    probe: Callable[[str], None] | None = None, health_timeout: float = 300.0,
+) -> Running:
+    """Start the first of ``servers`` that comes up healthy.
+
+    A GPU-capable build is tried on the GPU first and retried once on the CPU,
+    publishing ``fallback_cpu`` on ``channel``. ``build_cmd(gpu)`` supplies the
+    engine-specific flags and ``probe(base_url)`` runs once the server is
+    healthy. Raises the last server's ``RuntimeError``.
+    """
+    failure = None
+    for server in servers:
+        try:
+            return _start_server(
+                server, model, want_gpu, bus, channel, ctx_size=ctx_size,
+                build_cmd=build_cmd, launcher=launcher, probe=probe,
+                health_timeout=health_timeout,
+            )
+        except RuntimeError as exc:
+            failure = exc
+            logger.warning("llama-server %s failed: %s", server, exc)
+    raise failure
