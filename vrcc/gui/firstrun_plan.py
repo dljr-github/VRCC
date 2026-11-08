@@ -11,6 +11,7 @@ module creates a widget or writes to config.
 from __future__ import annotations
 
 from vrcc.core import hardware
+from vrcc.gui import firstrun_qwen3
 from vrcc.gui.model_labels import fmt_size, mt_display_name, whisper_display_name
 from vrcc.i18n import tr
 from vrcc.stt.registry import WHISPER_MODELS
@@ -27,8 +28,12 @@ def pending_mb(wizard) -> int:
     mostly done.
     """
     total = 0
-    if not wizard._dm.is_whisper_downloaded(wizard.recommended_whisper):
-        total += WHISPER_MODELS[wizard.recommended_whisper].size_mb
+    voice = wizard.voice_model
+    if not wizard._dm.is_whisper_downloaded(voice):
+        spec = WHISPER_MODELS[voice]
+        total += spec.size_mb
+        if spec.uses_llama_server:
+            total += firstrun_qwen3.server_mb()
     if wizard._translation_enabled():
         spec = MT_MODELS[wizard.recommended_mt]
         if not wizard._dm.is_mt_downloaded(spec):
@@ -50,12 +55,12 @@ def voice_device_note(wizard) -> str | None:
     if wizard._cpu_chosen():
         return None
     index = wizard._store.config.stt.device_index
-    if hardware.resolved_device("auto", index, wizard.recommended_whisper) != "cpu":
+    if hardware.resolved_device("auto", index, wizard.voice_model) != "cpu":
         return None
     return tr(
         "{label} runs on your processor either way. It is about as fast there "
         "and leaves your graphics card free for VRChat.",
-        label=whisper_display_name(wizard.recommended_whisper),
+        label=whisper_display_name(wizard.voice_model),
     )
 
 
@@ -78,11 +83,11 @@ def _tier_label(tier: str) -> str:
 
 def summary_lines(wizard) -> list[str]:
     """The Detected / Speech / Translation / Total block, ready to join."""
-    whisper = WHISPER_MODELS[wizard.recommended_whisper]
+    whisper = WHISPER_MODELS[wizard.voice_model]
     lines = [
         tr("Detected: {tier}", tier=_tier_label(wizard.tier)), "",
         tr("Speech: {label} ({size})",
-           label=whisper_display_name(wizard.recommended_whisper),
+           label=whisper_display_name(wizard.voice_model),
            size=fmt_size(whisper.size_mb)),
     ]
     note = voice_device_note(wizard)

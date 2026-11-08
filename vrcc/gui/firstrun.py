@@ -36,6 +36,7 @@ from vrcc.gui import (
     firstrun_languages,
     firstrun_manual,
     firstrun_plan,
+    firstrun_qwen3,
     mt_prompts,
 )
 from vrcc.gui.bridge import BusBridge
@@ -106,7 +107,7 @@ class FirstRunWizard(QDialog):
         self.setModal(True)
         # Tall enough for the device row, the explainer and the translation
         # tick above the plan summary.
-        self.resize(560, 540)
+        self.resize(560, 600)
         self._build_ui()
         # Config mirrors the visible default from the start, so the Models
         # dialog's tier badge never disagrees with the Run-on control.
@@ -235,6 +236,8 @@ class FirstRunWizard(QDialog):
         device_row.addStretch(1)
         root.addLayout(device_row)
 
+        firstrun_qwen3.add_option(self, root)
+
         self._summary_label = QLabel()
         self._summary_label.setWordWrap(True)
         root.addWidget(self._summary_label)
@@ -313,6 +316,7 @@ class FirstRunWizard(QDialog):
         # the plan rather than hardcoded: a preset that ever collapses a pair
         # again must not be offerable here.
         mt_prompts.grey_collapsed_targets(self._target_combo, self.recommended_mt)
+        firstrun_qwen3.sync(self)
         self._retarget_off_source()
         self._summary_label.setText("\n".join(firstrun_plan.summary_lines(self)))
         note = (
@@ -340,6 +344,16 @@ class FirstRunWizard(QDialog):
         enabled = live and self._translation_enabled()
         self._target_combo.setEnabled(enabled)
         self._target_label.setEnabled(enabled)
+
+    @property
+    def voice_model(self) -> str:
+        """The voice model the plan downloads and writes: the opt-in Qwen3-ASR
+        when ticked, otherwise the recommendation."""
+        return firstrun_qwen3.chosen(self) or self.recommended_whisper
+
+    def _on_qwen3_toggled(self, _checked: bool) -> None:
+        self._refresh_plan()
+        firstrun_languages.apply_source_language(self)
 
     def _update_proceed_enabled(self) -> None:
         """Proceed needs a spoken-language pick and no download in flight. The
@@ -379,7 +393,7 @@ class FirstRunWizard(QDialog):
         cfg = self._store.config
         cfg.stt.spoken_languages = firstrun_languages.checked_spoken(self)
         firstrun_languages.apply_source_language(self)
-        cfg.stt.model = self.recommended_whisper
+        cfg.stt.model = self.voice_model
         if self._translation_enabled():
             cfg.translate.model = self.recommended_mt
         self._apply_device_choice()
@@ -436,6 +450,7 @@ class FirstRunWizard(QDialog):
         self._device_choice.setEnabled(enabled)
         self._spoken_list.setEnabled(enabled)
         self._translate_check.setEnabled(enabled)
+        firstrun_qwen3.set_live(self, enabled)
         # Through the sync, so handing the controls back after a failed
         # download does not re-enable a row translation is switched off.
         self._sync_translation_widgets(enabled)

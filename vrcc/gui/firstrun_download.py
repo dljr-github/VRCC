@@ -4,7 +4,7 @@ Split out of :mod:`vrcc.gui.firstrun` for the 500-line cap, beside
 :mod:`vrcc.gui.firstrun_manual`. Functions take the wizard, the way
 :mod:`vrcc.gui.firstrun_languages` does.
 
-The worker thread reads ``wizard.recommended_whisper`` / ``recommended_mt`` at
+The worker thread reads ``wizard.voice_model`` / ``recommended_mt`` at
 call time, so :func:`on_download_and_start` freezes every control that can move
 them before it starts, and :func:`on_download_done` hands them back.
 """
@@ -25,7 +25,7 @@ logger = logging.getLogger("vrcc.gui.firstrun")
 def download_body(wizard) -> None:
     """Download the recommended STT (and MT) models, sequentially. Runs on
     a worker thread in the GUI; called directly in tests."""
-    wizard._dm.ensure_whisper(wizard.recommended_whisper)
+    wizard._dm.ensure_whisper(wizard.voice_model)
     if wizard._translation_enabled():
         wizard._dm.ensure_mt(MT_MODELS[wizard.recommended_mt])
 
@@ -73,7 +73,7 @@ def on_download_and_start(wizard) -> None:
     # The onnx-asr models DO report bytes, and forcing min == max on them paints
     # a busy indicator that swallows a real percentage on a multi-hundred-MB
     # fetch. Same condition the Models window uses.
-    reports_bytes = WHISPER_MODELS[wizard.recommended_whisper].backend != "whisper"
+    reports_bytes = WHISPER_MODELS[wizard.voice_model].backend != "whisper"
     wizard._whisper_bar.setRange(0, 100 if reports_bytes else 0)
 
     def worker() -> None:
@@ -92,7 +92,7 @@ def on_download_and_start(wizard) -> None:
     threading.Thread(target=worker, name="FirstRunDownload", daemon=True).start()
 
 def on_progress(wizard, event) -> None:
-    if event.model_id == wizard.recommended_whisper:
+    if event.model_id == wizard.voice_model:
         bar = wizard._whisper_bar
     elif event.model_id == wizard.recommended_mt:
         bar = wizard._mt_bar
