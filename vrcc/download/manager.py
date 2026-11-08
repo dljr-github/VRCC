@@ -393,10 +393,19 @@ class DownloadManager:
             if legacy.exists():
                 shutil.rmtree(legacy)
             server = self._models_dir / "llama-server"
-            if server.exists():
+            if server.exists() and not self._voice_model_needs_server():
                 shutil.rmtree(server)
 
     # -- internals ---------------------------------------------------------
+
+    def _voice_model_needs_server(self) -> bool:
+        """Whether a downloaded Qwen3-ASR model still depends on the shared
+        llama-server folder."""
+        return any(
+            all((self.whisper_model_dir(s.id) / name).is_file() for name, _ in s.files)
+            for s in WHISPER_MODELS.values()
+            if s.uses_llama_server
+        )
 
     def _progress_tqdm(self, model_id: str) -> type:
         """A tqdm class for ``snapshot_download`` that publishes

@@ -235,3 +235,19 @@ def test_languages_outside_the_measured_four_are_unsupported(source, unsupported
     cfg.stt.source_language = source
     cfg.translate.enabled = True
     assert model_prompts.unsupported_stored_language(cfg) is unsupported
+
+
+def test_deleting_hy_mt_keeps_the_server_qwen_still_needs(tmp_path, monkeypatch, server_dir):
+    from vrcc.translate.registry import MT_MODELS
+
+    spec = WHISPER_MODELS[IDS[1]]
+    hy = MT_MODELS["hy-mt1.5-1.8b-q4"]
+    dm = _manager(tmp_path, monkeypatch)
+    _write_files(dm.whisper_model_dir(spec.id), spec)
+    (tmp_path / "mt" / hy.id).mkdir(parents=True)
+    dm.delete("mt", hy.id)
+    assert (server_dir / "llama-server.exe").is_file()
+    assert dm.is_whisper_downloaded(spec.id)
+    dm.delete("whisper", spec.id)
+    dm.delete("mt", hy.id)
+    assert not server_dir.exists()
