@@ -291,7 +291,10 @@ def run(
         if kind == "stt":
             model_dir = paths.models_dir / "whisper" / target_id
             return (
-                create_stt_engine(cfg.stt, model_dir, bus, model_id=target_id),
+                create_stt_engine(
+                    cfg.stt, model_dir, bus, model_id=target_id,
+                    server_path=cfg.translate.llm_server_path,
+                ),
                 target_id,
             )
         spec = MT_MODELS.get(target_id)

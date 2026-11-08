@@ -71,14 +71,14 @@ def test_whisper_spec_is_frozen():
 
 def test_backends_are_known():
     for spec in WHISPER_MODELS.values():
-        assert spec.backend in {"whisper", "onnx_asr", "sensevoice"}, (
+        assert spec.backend in {"whisper", "onnx_asr", "sensevoice", "qwen3_llama"}, (
             f"{spec.id}: {spec.backend!r}"
         )
 
 
 def test_runs_on_onnxruntime_matches_backend():
     for spec in WHISPER_MODELS.values():
-        assert spec.runs_on_onnxruntime == (spec.backend != "whisper")
+        assert spec.runs_on_onnxruntime == (spec.backend in {"onnx_asr", "sensevoice"})
 
 
 def test_whisper_backed_specs_have_no_onnx_asr_fields():

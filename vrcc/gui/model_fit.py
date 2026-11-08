@@ -16,7 +16,7 @@ import shutil
 from pathlib import Path
 
 from vrcc.core import hardware, recommend
-from vrcc.core.bench_tables import mt_vram_table, stt_vram_table
+from vrcc.core.bench_tables import LLAMA_STT_VRAM_MB, mt_vram_table, stt_vram_table
 from vrcc.gui import mt_prompts
 from vrcc.i18n import tr
 from vrcc.stt.registry import WHISPER_MODELS
@@ -85,6 +85,8 @@ def vram_warning(
         peak_mb = stt_vram_table(compute).get(model_id)
         if peak_mb is None:
             peak_mb = mt_vram_table(compute).get(model_id)
+        if peak_mb is None:
+            peak_mb = LLAMA_STT_VRAM_MB.get(model_id)
     need_mb = peak_mb if peak_mb is not None else size_mb * _VRAM_OVERHEAD
     if need_mb <= recommend.vram_budget_mb(total // 1024**2, compute):
         return None
@@ -162,7 +164,15 @@ def collapsed_target(cfg, model_id: str) -> tuple[str, str] | None:
 def license_prompt(spec) -> str:
     """The terms to confirm before downloading ``spec``, or ``""`` when it
     carries none beyond what its row already says."""
-    if spec.family != "llm":
+    if getattr(spec, "uses_llama_server", False):
+        return tr(
+            "Qwen3-ASR is experimental and licensed Apache-2.0. It runs "
+            "through llama.cpp's llama-server, which is downloaded too unless "
+            "the app already has it (about 600 MB for the NVIDIA graphics "
+            "card build, 25 MB otherwise). It is built for an NVIDIA graphics "
+            "card and runs slower on the processor. Download anyway?"
+        )
+    if getattr(spec, "family", "") != "llm":
         return ""
     return tr(
         "HY-MT1.5 is under the Tencent HY Community License, which does not "

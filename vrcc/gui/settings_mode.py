@@ -163,7 +163,7 @@ def build_mode_control(dlg: "SettingsDialog", form: "QFormLayout") -> None:
         # advertise a trade-off the locked control cannot deliver, so it swaps
         # to the locked explanation and back.
         spec = WHISPER_MODELS.get(dlg._cfg.stt.model)
-        locked = spec is not None and spec.runs_on_onnxruntime
+        locked = spec is not None and spec.fixed_decoding
         dlg._mode.setEnabled(not locked)
         if locked:
             locked_text = tr(

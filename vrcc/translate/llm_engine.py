@@ -14,8 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-import time
-import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -159,27 +157,11 @@ class LlmTranslateEngine:
         except OSError as exc:
             raise RuntimeError(f"llama-server could not be started: {exc}") from exc
         try:
-            self._wait_healthy()
+            llm_proc.wait_healthy(self._proc, self._base_url, _HEALTH_TIMEOUT_S)
         except Exception:
             self._stop_process()
             raise
         self._device = "llama.cpp gpu" if gpu_layers else "llama.cpp cpu"
-
-    def _wait_healthy(self) -> None:
-        deadline = time.monotonic() + _HEALTH_TIMEOUT_S
-        while time.monotonic() < deadline:
-            if self._proc.poll() is not None:
-                raise RuntimeError(
-                    f"llama-server exited with code {self._proc.returncode}"
-                )
-            try:
-                with urllib.request.urlopen(f"{self._base_url}/health", timeout=2) as r:
-                    if r.status == 200:
-                        return
-            except (urllib.error.URLError, OSError):
-                pass  # still starting, or 503 while the model loads
-            time.sleep(0.25)
-        raise RuntimeError("llama-server did not become ready in time")
 
     def warm_up(self) -> None:
         """One throwaway translation; a failure means the server is unhealthy."""

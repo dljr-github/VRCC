@@ -376,7 +376,7 @@ class ModelsDialog(QDialog):
     def _download(self, row: ModelRow) -> None:
         if self._downloading_id is not None or self._is_downloaded(row):
             return
-        terms = model_fit.license_prompt(row.spec) if row.kind == "mt" else ""
+        terms = model_fit.license_prompt(row.spec)
         if terms and QMessageBox.question(
             self, tr("License terms"), terms,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

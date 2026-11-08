@@ -107,6 +107,8 @@ def _required_files(spec: WhisperSpec) -> list[str]:
     set and then reports as never-downloaded forever.
     """
     suffix = f".{spec.quantization}" if spec.quantization else ""
+    if spec.uses_llama_server:
+        return [name for name, _size in spec.files]
     if spec.backend == "sensevoice":
         return [f"model{suffix}.onnx", "tokens.txt"]
     # onnx_asr: the NeMo transducer exports split into encoder + decoder_joint.
@@ -204,6 +206,12 @@ class DownloadManager:
     def is_whisper_downloaded(self, model_id: str) -> bool:
         d = self.whisper_model_dir(model_id)
         spec = WHISPER_MODELS.get(model_id)
+        if spec is not None and spec.uses_llama_server:
+            # The pinned byte sizes catch a truncated file.
+            return all(
+                (d / name).is_file() and (d / name).stat().st_size == size
+                for name, size in spec.files
+            ) and self._llm_server_present()
         if spec is not None and spec.backend != "whisper":
             return all((d / name).is_file() for name in _required_files(spec))
         return (d / _MODEL_BIN).is_file()
@@ -225,15 +233,7 @@ class DownloadManager:
         if spec.family == "llm":
             if find_gguf(spec, self._models_dir) is None:
                 self._fetch_gguf(spec, target)
-            if not self._llm_server_present():
-                variant = "cuda" if self._cuda_probe() else "cpu"
-                llm_release.install(
-                    variant,
-                    self._models_dir,
-                    lambda done, total: self._bus.publish(
-                        DownloadProgress(spec.id, done, total)
-                    ),
-                )
+            self._ensure_llm_server(spec.id)
             self._publish_done(spec.id)
             return target
         # Full-repo download (no allow_patterns): CT2 repos vary in filenames,
@@ -251,7 +251,9 @@ class DownloadManager:
     def ensure_whisper(self, model_id: str) -> Path:
         """Download the voice model unless already present.
 
-        Specs carrying an ``archive_url`` (SenseVoice) fetch and unpack that
+        Qwen3-ASR (llama.cpp) fetches its two pinned GGUF files, then the
+        llama-server build unless the app already has a usable one. Specs
+        carrying an ``archive_url`` (SenseVoice) fetch and unpack that
         archive; onnx-asr models (Parakeet) come from their HF repo via
         ``snapshot_download`` (with byte progress, restricted to the files
         onnx-asr needs); faster-whisper models via ``download_model`` (no
@@ -264,7 +266,10 @@ class DownloadManager:
             return target
 
         spec = WHISPER_MODELS.get(model_id)
-        if spec is not None and spec.archive_url:
+        if spec is not None and spec.uses_llama_server:
+            self._fetch_qwen3(spec, target)
+            self._ensure_llm_server(model_id)
+        elif spec is not None and spec.archive_url:
             self._download_archive(spec, target)
         elif spec is not None and spec.backend == "onnx_asr":
             _with_mirror_fallback(
@@ -318,6 +323,42 @@ class DownloadManager:
                 f"{spec.archive_url} did not contain the files {spec.id!r} needs: "
                 f"{', '.join(missing)}"
             )
+
+    def _ensure_llm_server(self, model_id: str) -> None:
+        """Install the pinned llama-server build unless a usable one exists."""
+        if self._llm_server_present():
+            return
+        llm_release.install(
+            "cuda" if self._cuda_probe() else "cpu",
+            self._models_dir,
+            lambda done, total: self._bus.publish(
+                DownloadProgress(model_id, done, total)
+            ),
+        )
+
+    def _fetch_qwen3(self, spec: WhisperSpec, target: Path) -> None:
+        """Fetch the pinned revision's two files, skipping any already whole."""
+        wanted = [
+            name for name, size in spec.files
+            if not (
+                (target / name).is_file() and (target / name).stat().st_size == size
+            )
+        ]
+        if wanted:
+            _with_mirror_fallback(
+                lambda: snapshot_download(
+                    repo_id=spec.repo,
+                    revision=spec.revision,
+                    local_dir=str(target),
+                    allow_patterns=wanted,
+                    tqdm_class=self._progress_tqdm(spec.id),
+                )
+            )
+        for name, size in spec.files:
+            if (target / name).stat().st_size != size:
+                raise RuntimeError(
+                    f"{name} downloaded with the wrong size; try the download again."
+                )
 
     def _fetch_gguf(self, spec: MtModelSpec, target: Path) -> None:
         _with_mirror_fallback(

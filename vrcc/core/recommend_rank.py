@@ -123,6 +123,8 @@ def _rank_whisper(
     """
     if tier not in _TIERS:
         raise KeyError(tier)
+    # Experimental models are never recommended, whatever they would score.
+    specs = {m: s for m, s in specs.items() if not getattr(s, "experimental", False)}
     on_gpu = tier != "cpu"
     gate = _LATENCY_GATE_S["gpu" if on_gpu else "cpu"]
     # Through vram_budget_mb, not inline, so the two cannot drift apart. An
@@ -226,8 +228,11 @@ def _validate() -> None:
     if _FLOOR_WHISPER_ID != PRESETS["cpu"][0]:
         raise ValueError("_FLOOR_WHISPER_ID must match PRESETS['cpu'][0]")
     for tier in PRESETS:
-        if set(WHISPER_PREFERENCE[tier]) != set(WHISPER_MODELS):
-            raise ValueError(f"WHISPER_PREFERENCE[{tier!r}] must cover every whisper id")
+        rankable = {mid for mid, spec in WHISPER_MODELS.items() if not spec.experimental}
+        if set(WHISPER_PREFERENCE[tier]) != rankable:
+            raise ValueError(
+                f"WHISPER_PREFERENCE[{tier!r}] must cover every non-experimental whisper id"
+            )
         recommendable = {mid for mid, spec in MT_MODELS.items() if not spec.experimental}
         if set(MT_PREFERENCE[tier]) != recommendable:
             raise ValueError(

@@ -98,8 +98,9 @@ class TranslateConfig(BaseModel):
     repetition_penalty: float = 1.0
     no_repeat_ngram_size: int = 3
     extra_translate_kwargs: dict = Field(default_factory=dict)
-    # llama-server for the llm-family models. Empty falls back to
-    # <models>/llama-server/ and then PATH. Not editable in the GUI.
+    # llama-server for the llama.cpp models, translation and Qwen3-ASR alike
+    # (the voice engine reads it too). Empty falls back to
+    # <models>/llama-server/, the bundled build, then PATH.
     llm_server_path: str = ""
 
 

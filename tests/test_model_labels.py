@@ -68,7 +68,11 @@ def test_whisper_blurb_lead_ins_are_all_distinct():
     descriptor so the ladder actually differentiates them."""
     from vrcc.stt.registry import WHISPER_MODELS
 
-    lead_ins = [model_blurb("whisper", mid).split(" · ")[0] for mid in WHISPER_MODELS]
+    lead_ins = [
+        model_blurb("whisper", mid).split(" · ")[0]
+        for mid, spec in WHISPER_MODELS.items()
+        if not spec.experimental
+    ]
     assert len(set(lead_ins)) == len(lead_ins)
 
 

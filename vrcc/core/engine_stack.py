@@ -89,7 +89,8 @@ def build_engine_stack(
 
     if stt_engine is None:
         stt_engine = create_stt_engine(
-            cfg.stt, paths.models_dir / "whisper" / cfg.stt.model, bus
+            cfg.stt, paths.models_dir / "whisper" / cfg.stt.model, bus,
+            server_path=cfg.translate.llm_server_path,
         )
 
     if mt_engine is _UNSET:

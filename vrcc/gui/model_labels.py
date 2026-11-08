@@ -40,6 +40,8 @@ _WHISPER_LABEL_MARKERS = (
     tr_noop("Distil-Small (English)"),
     tr_noop("Parakeet v3 (European languages)"),
     tr_noop("SenseVoice (Chinese/Japanese/Korean/English)"),
+    tr_noop("Qwen3-ASR 1.7B (experimental, Apache-2.0)"),
+    tr_noop("Qwen3-ASR 0.6B (experimental, Apache-2.0)"),
 )
 
 # Same deal for WhisperSpec.language_note: the registry holds the English
@@ -86,6 +88,8 @@ _WHISPER_LEAD_INS: dict[str, str] = {
     "distil-small.en": tr_noop("Fast, small download"),
     "parakeet-tdt-0.6b-v3": tr_noop("Very accurate and fast"),
     "sense-voice-small": tr_noop("Fast and accurate, small download"),
+    "qwen3-asr-1.7b-q8": tr_noop("Experimental"),
+    "qwen3-asr-0.6b-q8": tr_noop("Experimental"),
 }
 
 # The M2M entries read as they do because they are measured, not because they

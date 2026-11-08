@@ -12,6 +12,9 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 import weakref
 from pathlib import Path
 
@@ -145,6 +148,25 @@ def start(cmd: list[str], log) -> subprocess.Popen:
         except OSError:
             pass  # atexit still reaps on a clean exit
     return proc
+
+
+def wait_healthy(proc, base_url: str, timeout_s: float) -> None:
+    """Block until ``/health`` answers 200 (503 while the model loads).
+
+    Raises ``RuntimeError`` if the process exits first or the deadline passes.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"llama-server exited with code {proc.returncode}")
+        try:
+            with urllib.request.urlopen(f"{base_url}/health", timeout=2) as r:
+                if r.status == 200:
+                    return
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("llama-server did not become ready in time")
 
 
 def stop(proc: subprocess.Popen) -> None:
