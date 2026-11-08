@@ -41,7 +41,9 @@ def build_controls(dlg, form) -> None:
     def refresh(*_args):
         spec = WHISPER_MODELS.get(cfg.model)
         supported = spec is None or (
-            spec.backend not in ("onnx_asr", "qwen3_llama") and spec.auto_language
+            spec.backend != "onnx_asr"
+            and not spec.uses_llama_server
+            and spec.auto_language
         )
         enabled = cfg.source_language == "auto" and supported
         combo.setEnabled(enabled)

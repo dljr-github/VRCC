@@ -27,9 +27,10 @@ from huggingface_hub.utils import tqdm as _HfTqdm
 from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
-from vrcc.translate import llm_release
+from vrcc.translate import llm_proc, llm_release
 from vrcc.translate.llm_proc import (
-    clear_server_cache, find_gguf, find_servers, gguf_dirs, gpu_capable,
+    clean_server_path, clear_server_cache, find_gguf, find_servers, gguf_dirs,
+    gpu_capable,
 )
 from vrcc.translate.registry import MT_MODELS, MtModelSpec
 
@@ -48,10 +49,11 @@ _T = TypeVar("_T")
 
 
 def _cuda_eligible() -> bool:
+    """A build is only worth fetching for a card the engines will run it on."""
     from vrcc.core import hardware
 
     return llm_release.cuda_eligible(
-        hardware.cuda_device_count(),
+        1 if hardware.can_run_cuda() else 0,
         hardware.compute_capability(0),
         hardware.driver_version(),
     )
@@ -118,6 +120,34 @@ def _required_files(spec: WhisperSpec) -> list[str]:
         f"encoder-model{suffix}.onnx",
         f"decoder_joint-model{suffix}.onnx",
     ]
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete ``path``, or raise and leave it whole.
+
+    A folder holding a file another program has open without delete sharing (a
+    data file under a virus scan, a model some program keeps open) refuses the
+    rename, so this raises PermissionError with nothing removed where
+    ``shutil.rmtree`` would fail half way. A running program's own files do not
+    block the rename, which is why ``_prune_llm_server`` asks ``_server_in_use``
+    first. A ``.deleting`` folder from an earlier attempt is cleared first.
+    """
+    doomed = path.with_name(path.name + ".deleting")
+    shutil.rmtree(doomed, ignore_errors=True)
+    os.replace(path, doomed)
+    shutil.rmtree(doomed, ignore_errors=True)
+
+
+def _server_in_use(server: Path) -> bool:
+    """Whether a program runs from ``server``: its image refuses a write open."""
+    exe = server / llm_proc._SERVER_NAME
+    if not exe.is_file():
+        return False
+    try:
+        open(exe, "ab").close()
+    except OSError:
+        return True
+    return False
 
 
 class _ProgressReader:
@@ -197,7 +227,7 @@ class DownloadManager:
         """A usable llama-server exists. On a machine that qualifies for the
         CUDA build, one without a GPU backend (the bundled CPU build) does not
         count, so the row offers the download that makes the card useful."""
-        hint = self._llm_server_hint()
+        hint = clean_server_path(self._llm_server_hint())
         servers = find_servers(hint, self._models_dir)
         if hint or not servers:
             return bool(servers)
@@ -227,6 +257,7 @@ class DownloadManager:
             return target
 
         if spec.uses_llama_server:
+            self._require_usable_hint()
             if find_gguf(spec, self._models_dir) is None:
                 self._fetch_gguf(spec, target)
             self._ensure_llm_server(spec.id)
@@ -263,6 +294,7 @@ class DownloadManager:
 
         spec = WHISPER_MODELS.get(model_id)
         if spec is not None and spec.uses_llama_server:
+            self._require_usable_hint()
             self._fetch_qwen3(spec, target)
             self._ensure_llm_server(model_id)
         elif spec is not None and spec.archive_url:
@@ -320,6 +352,15 @@ class DownloadManager:
                 f"{', '.join(missing)}"
             )
 
+    def _require_usable_hint(self) -> None:
+        """A configured path is the only server the engines use, so no download can fix it."""
+        hint = clean_server_path(self._llm_server_hint())
+        if hint and not find_servers(hint, self._models_dir):
+            raise RuntimeError(
+                f"The llama-server path in Settings does not point to a file: {hint}. "
+                "Correct it in Settings, Translation, or clear the field."
+            )
+
     def _ensure_llm_server(self, model_id: str) -> None:
         """Install the pinned llama-server build unless a usable one exists."""
         if self._llm_server_present():
@@ -363,7 +404,8 @@ class DownloadManager:
 
     def delete(self, kind: str, model_id: str) -> None:
         """Remove a downloaded model's directory tree. ``kind`` is ``"mt"`` or
-        ``"whisper"`` (else ``ValueError``); a missing dir is a no-op.
+        ``"whisper"`` (else ``ValueError``); a missing dir is a no-op. A model
+        in use raises and leaves its files untouched.
         """
         if kind == "mt":
             target = self._models_dir / "mt" / model_id
@@ -374,24 +416,44 @@ class DownloadManager:
                 f"Unknown model kind: {kind!r}. Expected one of {list(_KINDS)}."
             )
         if target.exists():
-            shutil.rmtree(target)
-        spec = MT_MODELS.get(model_id) if kind == "mt" else None
+            _remove_tree(target)
+        spec = (MT_MODELS if kind == "mt" else WHISPER_MODELS).get(model_id)
         if spec is not None and spec.uses_llama_server:
-            # The bench tool's copy would otherwise keep the row "downloaded".
-            for folder in gguf_dirs(spec, self._models_dir):
-                if folder.exists():
-                    shutil.rmtree(folder)
-            server = self._models_dir / "llama-server"
-            if server.exists() and not self._voice_model_needs_server():
-                shutil.rmtree(server)
-                clear_server_cache()
+            if kind == "mt":
+                # The bench tool's copy would otherwise keep the row "downloaded".
+                for folder in gguf_dirs(spec, self._models_dir):
+                    if folder.exists():
+                        _remove_tree(folder)
+            self._prune_llm_server()
 
     # -- internals ---------------------------------------------------------
 
-    def _voice_model_needs_server(self) -> bool:
-        """Whether a downloaded Qwen3-ASR model still depends on the shared
-        llama-server folder."""
+    def _prune_llm_server(self) -> None:
+        """Remove the downloaded llama-server once no llama.cpp model needs it.
+        A folder in use stays: it only caches the build."""
+        server = self._models_dir / "llama-server"
+        if not server.exists() or self._llm_model_installed():
+            return
+        if _server_in_use(server):
+            _log.warning("Left %s in place; a server is running from it.", server)
+            return
+        try:
+            _remove_tree(server)
+        except OSError:
+            _log.warning(
+                "Left %s in place; a file in it is in use.", server, exc_info=True
+            )
+        else:
+            clear_server_cache()
+
+    def _llm_model_installed(self) -> bool:
+        """Whether a downloaded llama.cpp model, translation or voice, still
+        depends on the shared llama-server folder."""
         return any(
+            find_gguf(s, self._models_dir) is not None
+            for s in MT_MODELS.values()
+            if s.uses_llama_server
+        ) or any(
             not s.missing_files(self.whisper_model_dir(s.id))
             for s in WHISPER_MODELS.values()
             if s.uses_llama_server

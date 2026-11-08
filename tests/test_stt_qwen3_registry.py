@@ -4,6 +4,7 @@ manager, the recommender, the fit warnings and the labels."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -16,6 +17,8 @@ from vrcc.download import manager
 from vrcc.download.manager import DownloadManager
 from vrcc.gui import model_fit, model_labels, model_prompts
 from vrcc.stt.registry import WHISPER_MODELS
+from vrcc.translate import llm_proc
+from vrcc.translate.registry import MT_MODELS
 
 IDS = ("qwen3-asr-1.7b-q8", "qwen3-asr-0.6b-q8")
 
@@ -72,8 +75,19 @@ def test_auto_device_keeps_the_model_on_the_graphics_card(monkeypatch):
 def server_dir(tmp_path):
     folder = tmp_path / "llama-server"
     folder.mkdir()
-    (folder / "llama-server.exe").write_bytes(b"")
+    (folder / llm_proc._SERVER_NAME).write_bytes(b"")
     return folder
+
+
+# The two models' real files total about 3.5 GB and truncate() allocates that
+# in full on NTFS, so these tests use the real names at tiny sizes. The manager
+# checks sizes against its own registry lookup, which must see the tiny specs.
+@pytest.fixture
+def tiny_specs(monkeypatch):
+    for model_id in IDS:
+        spec = WHISPER_MODELS[model_id]
+        files = tuple((name, 8 * n) for n, (name, _) in enumerate(spec.files, 1))
+        monkeypatch.setitem(WHISPER_MODELS, model_id, replace(spec, files=files))
 
 
 def _write_files(target, spec, short=None):
@@ -88,7 +102,9 @@ def _manager(make_dm, monkeypatch):
     return make_dm()
 
 
-def test_downloaded_needs_both_whole_files_and_a_server(tmp_path, monkeypatch, server_dir, make_dm):
+def test_downloaded_needs_both_whole_files_and_a_server(
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     dm = _manager(make_dm, monkeypatch)
     target = dm.whisper_model_dir(spec.id)
@@ -97,12 +113,12 @@ def test_downloaded_needs_both_whole_files_and_a_server(tmp_path, monkeypatch, s
     assert not dm.is_whisper_downloaded(spec.id)
     _write_files(target, spec)
     assert dm.is_whisper_downloaded(spec.id)
-    (server_dir / "llama-server.exe").unlink()
+    (server_dir / llm_proc._SERVER_NAME).unlink()
     assert not dm.is_whisper_downloaded(spec.id)
 
 
 def test_a_cpu_server_does_not_count_on_a_machine_that_qualifies_for_cuda(
-    tmp_path, monkeypatch, server_dir, make_dm
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
 ):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
@@ -113,7 +129,9 @@ def test_a_cpu_server_does_not_count_on_a_machine_that_qualifies_for_cuda(
     assert dm.is_whisper_downloaded(spec.id)
 
 
-def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkeypatch, make_dm):
+def test_ensure_whisper_fetches_the_pinned_files_and_the_server(
+    tmp_path, monkeypatch, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     calls, installs = [], []
     events = []
@@ -136,7 +154,9 @@ def test_ensure_whisper_fetches_the_pinned_files_and_the_server(tmp_path, monkey
     assert events[-1].done
 
 
-def test_ensure_whisper_skips_what_is_already_whole(tmp_path, monkeypatch, server_dir, make_dm):
+def test_ensure_whisper_skips_what_is_already_whole(
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     calls = []
@@ -147,7 +167,9 @@ def test_ensure_whisper_skips_what_is_already_whole(tmp_path, monkeypatch, serve
     assert calls == []
 
 
-def test_ensure_whisper_refetches_only_the_short_file(tmp_path, monkeypatch, server_dir, make_dm):
+def test_ensure_whisper_refetches_only_the_short_file(
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     calls = []
@@ -163,7 +185,9 @@ def test_ensure_whisper_refetches_only_the_short_file(tmp_path, monkeypatch, ser
     assert calls[0]["allow_patterns"] == [spec.files[1][0]]
 
 
-def test_a_file_of_the_wrong_size_after_download_is_an_error(tmp_path, monkeypatch, make_dm):
+def test_a_file_of_the_wrong_size_after_download_is_an_error(
+    tmp_path, monkeypatch, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr(
@@ -175,13 +199,18 @@ def test_a_file_of_the_wrong_size_after_download_is_an_error(tmp_path, monkeypat
         dm.ensure_whisper(spec.id)
 
 
-def test_deleting_the_model_keeps_the_shared_server(tmp_path, monkeypatch, server_dir, make_dm):
+def test_deleting_the_model_keeps_the_shared_server(
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
+    hy = MT_MODELS["hy-mt1.5-1.8b-q4"]
     dm = _manager(make_dm, monkeypatch)
     _write_files(dm.whisper_model_dir(spec.id), spec)
+    (tmp_path / "mt" / hy.id).mkdir(parents=True)
+    (tmp_path / "mt" / hy.id / hy.gguf_file).write_bytes(b"x")
     dm.delete("whisper", spec.id)
     assert not dm.whisper_model_dir(spec.id).exists()
-    assert (server_dir / "llama-server.exe").is_file()
+    assert (server_dir / llm_proc._SERVER_NAME).is_file()
 
 
 # -- labels, fit and language greying --------------------------------------------
@@ -237,17 +266,16 @@ def test_languages_outside_the_measured_four_are_unsupported(source, unsupported
     assert model_prompts.unsupported_stored_language(cfg) is unsupported
 
 
-def test_deleting_hy_mt_keeps_the_server_qwen_still_needs(tmp_path, monkeypatch, server_dir, make_dm):
-    from vrcc.translate.registry import MT_MODELS
-
+def test_deleting_hy_mt_keeps_the_server_qwen_still_needs(
+    tmp_path, monkeypatch, server_dir, make_dm, tiny_specs
+):
     spec = WHISPER_MODELS[IDS[1]]
     hy = MT_MODELS["hy-mt1.5-1.8b-q4"]
     dm = _manager(make_dm, monkeypatch)
     _write_files(dm.whisper_model_dir(spec.id), spec)
     (tmp_path / "mt" / hy.id).mkdir(parents=True)
     dm.delete("mt", hy.id)
-    assert (server_dir / "llama-server.exe").is_file()
+    assert (server_dir / llm_proc._SERVER_NAME).is_file()
     assert dm.is_whisper_downloaded(spec.id)
     dm.delete("whisper", spec.id)
-    dm.delete("mt", hy.id)
     assert not server_dir.exists()

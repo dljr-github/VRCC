@@ -35,7 +35,7 @@ from vrcc.core import hardware, pipeline_stats, pretranslate  # noqa: E402
 from vrcc.core.bus import EventBus  # noqa: E402
 from vrcc.core.config import ConfigStore, default_paths  # noqa: E402
 from vrcc.core.engine_stack import build_engine_stack  # noqa: E402
-from vrcc.translate.engine import TranslateEngine  # noqa: E402
+from vrcc.translate import create_mt_engine  # noqa: E402
 from vrcc.translate.registry import MT_MODELS  # noqa: E402
 
 
@@ -138,12 +138,12 @@ def main() -> None:
     bus = EventBus()
     stt = create_stt_engine(
         SttConfig(model=args.stt, device=args.device, source_language="English"),
-        paths.models_dir / "whisper" / args.stt, bus,
+        paths.models_dir / "whisper" / args.stt, bus, models_dir=paths.models_dir,
     )
     stt.load(); stt.warm_up()
     spec = MT_MODELS[args.mt]
-    mt = TranslateEngine(
-        spec, paths.models_dir / "mt" / spec.id,
+    mt = create_mt_engine(
+        spec, paths.models_dir,
         TranslateConfig(model=args.mt, device=args.device, targets=[args.target]), bus,
     )
     mt.load(); mt.warm_up()

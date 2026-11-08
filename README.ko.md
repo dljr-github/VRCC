@@ -237,6 +237,14 @@ VRCC는 시작할 때 새 릴리스가 있는지 확인하고, 있으면 알림�
 - **MADLAD-400**(`madlad400-3b`): **Apache-2.0**.
 - Whisper 모델: **MIT**(OpenAI 가중치, SYSTRAN CT2 변환).
 - **Parakeet**(`parakeet-tdt-0.6b-v3`): **CC-BY-4.0**(NVIDIA 가중치, istupakov ONNX 내보내기).
+- **HY-MT1.5**(`hy-mt1.5-1.8b-q4`, 실험적): **Tencent HY Community License**.
+  이 라이선스는 유럽 연합, 영국, 한국에서는 적용되지 않습니다. 해당 지역에서는
+  쓰지 마세요.
+- **Qwen3-ASR**(`qwen3-asr-1.7b-q8`, 그리고 `qwen3-asr-0.6b-q8`, 실험적인 음성 모델):
+  **Apache-2.0**.
+- **llama.cpp**(`llama-server`, HY-MT1.5와 Qwen3-ASR 모델을 실행하는 프로그램. CPU 빌드는
+  두 zip 모두에 함께 들어 있고 CUDA 빌드는 필요할 때 내려받음): **MIT**. 라이선스
+  고지문은 `_internal/llama-server/LICENSE-llama.cpp`에 들어 있습니다.
 - **GTCRN**(*배경 소음 줄이기* 노이즈 제거 모델, 내려받지 않고 함께 들어 있음):
   **MIT**(Xiaobin Rong, https://github.com/Xiaobin-Rong/gtcrn).
 

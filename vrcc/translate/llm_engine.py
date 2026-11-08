@@ -45,8 +45,8 @@ class LlmTranslateEngine:
     """One ``llama-server`` serving one GGUF translation model.
 
     Single-caller contract like the CT2 engine: ``unload()`` is serialized
-    against ``translate()`` by the pipeline's engine slot. ``post`` and
-    ``launcher`` are injectable for tests.
+    against ``translate()`` by the pipeline's engine slot. ``launcher`` is
+    injectable for tests.
     """
 
     def __init__(
@@ -55,18 +55,17 @@ class LlmTranslateEngine:
         models_dir: Path,
         cfg: TranslateConfig,
         bus: EventBus,
-        post=llm_proc.post_json,
         launcher=llm_proc.start,
     ) -> None:
         self._spec = spec
         self._models_dir = Path(models_dir)
         self._cfg = cfg
         self._bus = bus
-        self._post = post
         self._launcher = launcher
         self._proc: subprocess.Popen | None = None
         self._pool: ThreadPoolExecutor | None = None
         self._base_url: str | None = None
+        self._device: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -98,7 +97,9 @@ class LlmTranslateEngine:
                 ctx_size=_CTX_PER_SLOT * _PARALLEL,
                 build_cmd=lambda _gpu: ["--parallel", str(_PARALLEL)],
                 launcher=self._launcher, health_timeout=_HEALTH_TIMEOUT_S,
+                device_index=self._cfg.device_index,
             )
+            self._device = running.device
             self._proc = running.proc
             self._base_url = running.base_url
             self._pool = ThreadPoolExecutor(max_workers=_PARALLEL)
@@ -110,16 +111,22 @@ class LlmTranslateEngine:
 
     def warm_up(self) -> None:
         """One throwaway translation; a failure means the server is unhealthy."""
-        source = get("English")
-        target = next(
-            (t for t in (maybe_language(n) for n in self._cfg.targets)
-             if t is not None and t != source and supports(t)),
-            get("Japanese"),
-        )
-        if not self.translate("hello", source, [target]):
-            raise RuntimeError(
-                "MT warm-up produced no output; the engine cannot be verified"
+        try:
+            source = get("English")
+            target = next(
+                (t for t in (maybe_language(n) for n in self._cfg.targets)
+                 if t is not None and t != source and supports(t)),
+                get("Japanese"),
             )
+            if not self.translate("hello", source, [target]):
+                raise RuntimeError(
+                    "MT warm-up produced no output; the engine cannot be verified"
+                )
+        except Exception:
+            # The caller drops an engine whose warm-up failed without
+            # unloading it, which would leave the server child running.
+            self.unload()
+            raise
 
     def unload(self) -> None:
         """Stop the server. Safe to call when not loaded."""
@@ -128,6 +135,7 @@ class LlmTranslateEngine:
             self._pool = None
         self._stop_process()
         self._base_url = None
+        self._device = None
 
     def _stop_process(self) -> None:
         if self._proc is not None:
@@ -144,7 +152,7 @@ class LlmTranslateEngine:
             "stream": False,
             **SAMPLING,
         }
-        reply = self._post(
+        reply = llm_proc.post_json(
             f"{self._base_url}/v1/chat/completions", body, _REQUEST_TIMEOUT_S
         )
         content = reply["choices"][0]["message"].get("content") or ""

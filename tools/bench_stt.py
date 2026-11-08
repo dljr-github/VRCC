@@ -172,6 +172,12 @@ def export_results(results_dir: Path, target: Path) -> int:
     return 0
 
 
+def default_model_ids() -> list[str]:
+    """Ids a bare run benchmarks. Experimental models are left out because the
+    llama.cpp ones add gigabytes of downloads. Name them with ``--models``."""
+    return [m for m, s in WHISPER_MODELS.items() if not s.experimental]
+
+
 def ensure_models(model_ids: list[str], models_dir: Path) -> None:
     dm = DownloadManager(models_dir, EventBus())
     for model_id in model_ids:
@@ -228,7 +234,9 @@ def bench_model(
         "sensevoice_avg_logprob_gate": -1e9,
     }
     cfg = SttConfig(model=model_id, device=device, beam_size=beam, **open_gates)
-    engine = create_stt_engine(cfg, models_dir / "whisper" / model_id, bus)
+    engine = create_stt_engine(
+        cfg, models_dir / "whisper" / model_id, bus, models_dir=models_dir
+    )
 
     t0 = time.perf_counter()
     engine.load()
@@ -267,7 +275,12 @@ def bench_model(
         if (i + 1) % 20 == 0:
             print(f"  {i + 1}/{len(utts)}", flush=True)
 
-    resolved_device = engine._device
+    resolved_device = getattr(engine, "_device", None) or device
+    # The llama.cpp engines keep a display label here ("llama.cpp gpu").
+    # tools/bench_report.py marks a row whose resolved_device differs from its
+    # device as a CPU fallback, so the label is mapped back to a device name.
+    if resolved_device.startswith("llama.cpp"):
+        resolved_device = "cuda" if resolved_device.endswith("gpu") else "cpu"
     compute = getattr(engine, "_compute_type", None) or (
         WHISPER_MODELS[model_id].quantization or "fp32"
     )
@@ -330,7 +343,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument(
-        "--models", help="comma-separated model ids (default: every registry id)"
+        "--models", help="comma-separated model ids (default: every non-experimental id)"
     )
     parser.add_argument("--utterances", type=int, default=100)
     parser.add_argument(
@@ -386,9 +399,7 @@ def main() -> int:
     if bool(args.noise) != (args.snr is not None):
         parser.error("--noise and --snr must be given together")
 
-    model_ids = (
-        args.models.split(",") if args.models else list(WHISPER_MODELS)
-    )
+    model_ids = args.models.split(",") if args.models else default_model_ids()
     unknown = [m for m in model_ids if m not in WHISPER_MODELS]
     if unknown:
         parser.error(f"unknown model ids: {', '.join(unknown)}")

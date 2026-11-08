@@ -58,6 +58,7 @@ MIN_COMPUTE = (7, 5)
 # Ceiling on what an archive may expand to; the largest pinned set is ~750 MB.
 _MAX_UNPACKED = 3 * 1024**3
 _CHUNK = 1024 * 1024
+_SCRATCH_PREFIX = "llama-server-install-"
 
 Progress = Callable[[int, int], None]
 
@@ -129,15 +130,41 @@ def safe_extract(archive: Path, dest: Path) -> None:
                 shutil.copyfileobj(src, out, _CHUNK)
 
 
+def _swap_in(tree: Path, final: Path, aside: Path) -> None:
+    """Move ``tree`` to ``final``, parking an existing install at ``aside`` first.
+
+    A folder with a file held open without delete sharing refuses the first
+    move, so nothing is deleted. A running server's program files do not
+    refuse it: the old tree then goes to the scratch folder and is deleted
+    there as far as the locks allow. If the second move fails, the old install
+    is put back.
+    """
+    if not final.exists():
+        os.replace(tree, final)
+        return
+    os.replace(final, aside)
+    try:
+        os.replace(tree, final)
+    except OSError:
+        os.replace(aside, final)
+        raise
+
+
 def install(variant: str, models_dir: Path, progress: Progress) -> Path:
     """Download and unpack ``variant`` into ``<models>/llama-server``.
 
     Returns the server path. The old install, if any, is replaced only after
-    the new tree is complete.
+    the new tree is complete, and it survives a failed swap.
     """
     final = Path(models_dir) / "llama-server"
     Path(models_dir).mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="llama-server-", dir=models_dir))
+    # An earlier install can leave its scratch folder behind, after a crash or
+    # holding the locked files of a server that was running. Only these folders
+    # carry the prefix, so the sweep leaves the live llama-server folder and any
+    # folder a user keeps there (a llama-server-b6000, say) alone.
+    for stale in Path(models_dir).glob(f"{_SCRATCH_PREFIX}*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    work = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX, dir=models_dir))
     try:
         tree = work / "tree"
         tree.mkdir()
@@ -151,9 +178,7 @@ def install(variant: str, models_dir: Path, progress: Progress) -> Path:
             done += ASSETS[name][0]
         if not (tree / SERVER_EXE).is_file():
             raise RuntimeError(f"{SERVER_EXE} is missing from the {variant} build")
-        if final.exists():
-            shutil.rmtree(final)
-        os.replace(tree, final)
+        _swap_in(tree, final, work / "old")
         return final / SERVER_EXE
     finally:
         shutil.rmtree(work, ignore_errors=True)

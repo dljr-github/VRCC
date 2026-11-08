@@ -1,11 +1,12 @@
 """Settings, Translation: the llama-server path for the llama.cpp models.
 
-Shown only while the picked translation or voice model runs through
-llama-server. The status line names the build the engine would start.
+Shown while the picked translation or voice model runs through llama-server
+or a path is set. The status line names the build the engine would start.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer
@@ -35,8 +36,9 @@ def _uses_server(models: dict, model_id) -> bool:
 
 def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
     """Add the row to ``form`` and return it (hidden unless an llm model is
-    picked). Edits write ``translate.llm_server_path`` and apply the next time
-    the model loads."""
+    picked or a path is set). A path that resolves, or an empty field, is
+    written to ``translate.llm_server_path`` and applies the next time the
+    model loads."""
     box = QWidget()
     col = QVBoxLayout(box)
     col.setContentsMargins(0, 0, 0, 0)
@@ -84,7 +86,19 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
         if path:
             edit.setText(path)
 
-    dlg._bind_line(edit, dlg._cfg.translate, "llm_server_path")
+    def store(text: str) -> None:
+        # The setting is persisted as typed. A path that does not resolve makes
+        # the llama.cpp models read as not downloaded and reopens the first-run
+        # wizard, so only a path that resolves, or a cleared field, is saved.
+        if dlg._loading:
+            return
+        path = llm_proc.clean_server_path(text)
+        if path and not Path(path).expanduser().is_file():
+            return
+        dlg._cfg.translate.llm_server_path = path
+        dlg._changed()
+
+    edit.textChanged.connect(store)
     edit.textChanged.connect(lambda _t: debounce.start())
     browse.clicked.connect(pick)
 
@@ -92,8 +106,12 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
     voice = dlg._model_combo
 
     def sync_visibility() -> None:
-        shown = _uses_server(MT_MODELS, combo.currentData()) or _uses_server(
-            WHISPER_MODELS, voice.currentData()
+        # A stored path that no longer resolves hides the llama.cpp models from
+        # the model lists, and without the row it could not be corrected.
+        shown = (
+            _uses_server(MT_MODELS, combo.currentData())
+            or _uses_server(WHISPER_MODELS, voice.currentData())
+            or bool(llm_proc.clean_server_path(edit.text()))
         )
         box.setVisible(shown)
         label = form.labelForField(box)

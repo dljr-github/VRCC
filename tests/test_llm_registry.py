@@ -9,6 +9,7 @@ from vrcc.core import recommend
 from vrcc.core.bus import EventBus
 from vrcc.download.manager import DownloadManager
 from vrcc.gui import model_fit, model_labels
+from vrcc.translate import llm_proc
 from vrcc.translate.registry import MT_MODELS, collapses_onto, distinct_targets, lang_token
 from vrcc.core.languages import get
 
@@ -24,15 +25,20 @@ def test_experimental_model_is_never_recommended():
 
 
 def test_walk_of_downloaded_models_ignores_it():
+    voice = recommend.WHISPER_PREFERENCE["gpu_high"][0]
+
     class DM:
         def is_whisper_downloaded(self, mid):
-            return False
+            return mid == voice
 
         def is_mt_downloaded(self, spec):
+            # HY-MT counts as downloaded too, so only the preference list can
+            # keep it out of the answer.
             return True
 
-    _, mt = recommend.recommended_downloaded(DM(), tier="gpu_high", translate=True) \
-        if hasattr(recommend, "recommended_downloaded") else (None, "x")
+    whisper, mt = recommend.best_downloaded(DM(), translate=True, tier="gpu_high")
+    assert whisper == voice
+    assert mt == recommend.MT_PREFERENCE["gpu_high"][0]
     assert mt != SPEC.id
 
 
@@ -45,7 +51,7 @@ def test_llm_tokens_are_display_names_and_never_collapse():
 
 def test_manager_sees_the_gguf_in_either_location(tmp_path, monkeypatch, make_dm):
     monkeypatch.setenv("PATH", "")
-    server = tmp_path / "llama-server" / "llama-server.exe"
+    server = tmp_path / "llama-server" / llm_proc._SERVER_NAME
     server.parent.mkdir()
     server.write_bytes(b"")
     dm = make_dm()

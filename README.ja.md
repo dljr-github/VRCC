@@ -180,6 +180,9 @@ VRCC は起動時に新しいリリースがないか確認し、見つかると
 - **MADLAD-400**（`madlad400-3b`）: **Apache-2.0**。
 - Whisper モデル: **MIT**（OpenAI の重み、SYSTRAN による CT2 変換）。
 - **Parakeet**（`parakeet-tdt-0.6b-v3`）: **CC-BY-4.0**（NVIDIA の重み、istupakov による ONNX 版）。
+- **HY-MT1.5**（`hy-mt1.5-1.8b-q4`、実験的）: **Tencent HY Community License**。このライセンスは欧州連合、英国、韓国では適用されません。これらの地域では使わないでください。
+- **Qwen3-ASR**（`qwen3-asr-1.7b-q8` と `qwen3-asr-0.6b-q8`、実験的な音声モデル）: **Apache-2.0**。
+- **llama.cpp**（`llama-server`、HY-MT1.5 と Qwen3-ASR を実行するプログラム。CPU 版はどちらの zip にも同梱、CUDA 版は必要になったときにダウンロード）: **MIT**。ライセンス表示は `_internal/llama-server/LICENSE-llama.cpp` として同梱されています。
 - **GTCRN**（*背景ノイズを低減する* のノイズ除去。ダウンロードではなく同梱）: **MIT**（Xiaobin Rong, <https://github.com/Xiaobin-Rong/gtcrn>）。
 
 <a id="troubleshooting"></a>

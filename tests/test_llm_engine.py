@@ -126,6 +126,11 @@ def test_runaway_repeats_collapse_but_real_stutters_survive():
     assert collapse_runaway("a" * 40) == "aaa"
     assert collapse_runaway("Hmm hmm hmm") == "Hmm hmm hmm"
     assert collapse_runaway("ははは") == "ははは"
+    assert collapse_runaway("100000 yen") == "100000 yen"
+    assert collapse_runaway("0.00000001") == "0.00000001"
+    assert collapse_runaway("a 5555555 b") == "a 5555555 b"
+    assert collapse_runaway("zzzzzz100000") == "zzz100000"
+    assert collapse_runaway("0 0 0 0 0 0") == "0 0 0 0 0 0"
     assert max_tokens_for("x" * 1000) == 256
 
 
@@ -219,7 +224,7 @@ def test_gpu_start_failure_falls_back_to_cpu_once(models, monkeypatch):
     eng.load()
     eng.unload()
     assert launches == ["99", "0"]
-    assert "--device" not in cmds[0]
+    assert cmds[0][cmds[0].index("--device") + 1] == "CUDA0"
     assert cmds[1][cmds[1].index("--device") + 1] == "none"
     assert "--no-webui" in cmds[1]
     assert [e.state for e in seen] == ["loading", "fallback_cpu", "ready"]

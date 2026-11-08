@@ -48,13 +48,13 @@ _XX_TEMPLATE = (
 )
 
 # Greedy: the same input always gives the same line, and Tencent's published
-# sampling arm scored slightly worse on the bench (benchmarks/MT.md).
+# sampling arm scored slightly worse on the bench
+# (benchmarks/MT.md on branch bench-hy-mt-nemotron).
 SAMPLING = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "repeat_penalty": 1.0}
 
 # A unit of up to 8 characters repeated five or more times in a row. Greedy
-# decoding turns repeated interjections into one runaway word ("Hmm hmm hmm"
-# became an 80-character Russian token); three copies is what a real laugh or
-# stutter keeps.
+# decoding turns repeated interjections into one runaway word; three copies is
+# what a real laugh or stutter keeps.
 _RUNAWAY = re.compile(r"(.{1,8}?)\1{4,}", re.DOTALL)
 
 
@@ -79,5 +79,13 @@ def max_tokens_for(text: str) -> int:
     return min(256, 32 + 3 * len(text))
 
 
+def _shrink(match: re.Match[str]) -> str:
+    unit = match.group(1)
+    # A repeated digit is a number such as 100000, not a loop.
+    if any(ch.isdigit() for ch in unit):
+        return match.group(0)
+    return unit * 3
+
+
 def collapse_runaway(text: str) -> str:
-    return _RUNAWAY.sub(lambda m: m.group(1) * 3, text)
+    return _RUNAWAY.sub(_shrink, text)

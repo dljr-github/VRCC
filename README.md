@@ -365,6 +365,15 @@ downloads; check that a model's license fits your use:
 - Whisper models: **MIT** (OpenAI weights, SYSTRAN CT2 conversions).
 - **Parakeet** (`parakeet-tdt-0.6b-v3`): **CC-BY-4.0** (NVIDIA weights,
   istupakov ONNX export).
+- **HY-MT1.5** (`hy-mt1.5-1.8b-q4`, experimental):
+  **Tencent HY Community License**, which does not apply in the European
+  Union, the United Kingdom or South Korea. Do not use it there.
+- **Qwen3-ASR** (`qwen3-asr-1.7b-q8` and `qwen3-asr-0.6b-q8`, experimental
+  voice models): **Apache-2.0**.
+- **llama.cpp** (`llama-server`, the program that runs HY-MT1.5 and
+  Qwen3-ASR; the CPU build is bundled in both zips and the CUDA build is
+  downloaded on demand): **MIT**. The notice ships in
+  `_internal/llama-server/LICENSE-llama.cpp`.
 - **GTCRN** (the *Reduce background noise* denoiser, bundled not
   downloaded): **MIT** (Xiaobin Rong, https://github.com/Xiaobin-Rong/gtcrn).
 

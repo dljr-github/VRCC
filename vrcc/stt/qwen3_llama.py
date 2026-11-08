@@ -84,6 +84,7 @@ class Qwen3LlamaEngine:
         self._launcher = launcher
         self._proc: subprocess.Popen | None = None
         self._base_url: str | None = None
+        self._device: str | None = None
         self._marker = ""
 
     # -- lifecycle -----------------------------------------------------------
@@ -113,7 +114,9 @@ class Qwen3LlamaEngine:
                 build_cmd=lambda use_gpu: self._extra_args(mmproj, use_gpu),
                 launcher=self._launcher, probe=self._fetch_marker,
                 health_timeout=_HEALTH_TIMEOUT_S,
+                device_index=self._cfg.device_index,
             )
+            self._device = running.device
             self._proc = running.proc
             self._base_url = running.base_url
             self._bus.publish(EngineStateChanged("stt", "ready", running.device))
@@ -153,14 +156,21 @@ class Qwen3LlamaEngine:
     def warm_up(self) -> None:
         """Decode one second of low noise to compile kernels and fill the
         allocator. The reply is ignored; a failure means the engine is unhealthy."""
-        rng = np.random.default_rng(0)
-        noise = (rng.standard_normal(proto.SAMPLE_RATE) * 0.01).astype(np.float32)
-        self.decode_raw(noise, None, _WARM_UP_TIMEOUT_S)
+        try:
+            rng = np.random.default_rng(0)
+            noise = (rng.standard_normal(proto.SAMPLE_RATE) * 0.01).astype(np.float32)
+            self.decode_raw(noise, None, _WARM_UP_TIMEOUT_S)
+        except Exception:
+            # The caller drops an engine whose warm-up failed without
+            # unloading it, which would leave the server child running.
+            self.unload()
+            raise
 
     def unload(self) -> None:
         """Stop the server. Safe to call when not loaded."""
         self._stop_process()
         self._base_url = None
+        self._device = None
 
     def _stop_process(self) -> None:
         if self._proc is not None:
@@ -220,25 +230,31 @@ class Qwen3LlamaEngine:
         if reply.mean_logprob is not None and reply.mean_logprob < _MIN_MEAN_LOGPROB:
             decision.verdict = "gated_avg_logprob"
             return None
-        text = reply.text
+        text, logprob = reply.text, reply.mean_logprob
         pinned = None if detect_language else self._pinned_code()
         if pinned is not None and code != pinned:
             started = time.perf_counter()
             forced = self.decode_raw(samples, proto.CODE_TO_NAME[pinned])
             decision.redecode_s = time.perf_counter() - started
-            if forced.truncated or not forced.text:
+            if forced.truncated:
+                decision.verdict = "runaway"
+                return None
+            if not forced.text:
                 decision.verdict = "empty"
                 return None
             text, code = forced.text, pinned
+            if forced.mean_logprob is not None:
+                logprob = forced.mean_logprob
         if code is None:
             decision.verdict = "unknown_language"
             return None
         decision.used_language = code
+        decision.avg_logprob = logprob
         decision.chars = len(text)
         return SttResult(
             text=text,
             language=code,
-            avg_logprob=reply.mean_logprob if reply.mean_logprob is not None else 0.0,
+            avg_logprob=logprob if logprob is not None else 0.0,
             no_speech_prob=0.0,
         )
 

@@ -58,13 +58,20 @@ def clear_server_cache() -> None:
     _on_path.cache_clear()
 
 
+def clean_server_path(text: str) -> str:
+    """The setting without padding or the quotes Explorer's "Copy as path" adds."""
+    return text.strip().strip('"').strip()
+
+
 def find_servers(configured: str, models_dir: Path) -> list[Path]:
     """Every usable llama-server, best first.
 
-    An explicit path is the only candidate. Otherwise the downloaded build
-    leads the bundled one: a download only happens when the bundled CPU build
-    is not the right variant for this machine.
+    An explicit path is the only candidate. It is cleaned first, so callers can
+    pass the raw setting. Otherwise the downloaded build leads the bundled one:
+    a download only happens when the bundled CPU build is not the right variant
+    for this machine.
     """
+    configured = clean_server_path(configured)
     if configured:
         path = Path(configured).expanduser()
         return [path] if path.is_file() else []
@@ -157,11 +164,25 @@ def _reap_all() -> None:
         stop(proc)
 
 
+def _child_env() -> dict[str, str] | None:
+    """The environment for the server child, or None to inherit ours.
+
+    The bundled server's DLLs import the VC++ runtime, which PyInstaller keeps
+    at the top of the bundle folder, where the child does not look. PATH is
+    searched last, so the server's own DLLs still win.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not (getattr(sys, "frozen", False) and meipass):
+        return None
+    path = meipass + os.pathsep + os.environ.get("PATH", "")
+    return {**os.environ, "PATH": path}
+
+
 def start(cmd: list[str], log) -> subprocess.Popen:
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.Popen(
         cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        creationflags=flags,
+        creationflags=flags, env=_child_env(),
     )
     _live.add(proc)
     if sys.platform == "win32":
@@ -172,18 +193,24 @@ def start(cmd: list[str], log) -> subprocess.Popen:
     return proc
 
 
+# The server listens on loopback only, so a proxy cannot reach it. The default
+# opener would route these calls through HTTP_PROXY or the Windows system
+# proxy, and every health poll would fail until the load timed out.
+_LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def post_json(url: str, body: dict, timeout: float) -> dict:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _LOOPBACK.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def get_json(url: str, timeout: float) -> dict:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+    with _LOOPBACK.open(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -253,6 +280,7 @@ def _log_tail(log) -> str:
 def _start_once(
     server: Path, model: Path, gpu: bool, *, ctx_size: int,
     build_cmd: Callable[[bool], list[str]], launcher, probe, health_timeout: float,
+    device_index: int = 0,
 ) -> Running:
     port = free_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -264,6 +292,9 @@ def _start_once(
     ]
     if not gpu and gpu_capable(server):
         cmd += ["--device", "none"]
+    elif gpu and (server.parent / "ggml-cuda.dll").is_file():
+        # llama.cpp spreads layers over every CUDA card unless told which one.
+        cmd += ["--device", f"CUDA{device_index}"]
     with tempfile.TemporaryFile() as log:
         try:
             proc = launcher(cmd, log)
@@ -295,13 +326,15 @@ def start_best(
     servers: list[Path], model: Path, want_gpu: bool, *, bus, channel: str,
     ctx_size: int, build_cmd: Callable[[bool], list[str]], launcher=start,
     probe: Callable[[str], None] | None = None, health_timeout: float = 300.0,
+    device_index: int = 0,
 ) -> Running:
     """Start the first of ``servers`` that comes up healthy.
 
     A GPU-capable build is tried on the GPU first and retried once on the CPU,
-    publishing ``fallback_cpu`` on ``channel``. ``build_cmd(gpu)`` supplies the
-    engine-specific flags and ``probe(base_url)`` runs once the server is
-    healthy. Raises the last server's ``RuntimeError``.
+    publishing ``fallback_cpu`` on ``channel``. A CUDA build runs on card
+    ``device_index``. ``build_cmd(gpu)`` supplies the engine-specific flags and
+    ``probe(base_url)`` runs once the server is healthy. Raises the last
+    server's ``RuntimeError``.
     """
     failure = None
     for server in servers:
@@ -309,7 +342,7 @@ def start_best(
             return _start_server(
                 server, model, want_gpu, bus, channel, ctx_size=ctx_size,
                 build_cmd=build_cmd, launcher=launcher, probe=probe,
-                health_timeout=health_timeout,
+                health_timeout=health_timeout, device_index=device_index,
             )
         except RuntimeError as exc:
             failure = exc
