@@ -171,12 +171,12 @@ def apply_source_language(wizard) -> None:
     cfg = wizard._store.config
     translating = wizard._translation_enabled()
     if not checked:
-        spec = WHISPER_MODELS.get(wizard.recommended_whisper)
+        spec = WHISPER_MODELS.get(wizard.voice_model)
         if _serves_auto(spec, translating):
             cfg.stt.source_language = _AUTO
         return
     resolve_source_language(
-        cfg, checked, wizard.recommended_whisper, translating
+        cfg, checked, wizard.voice_model, translating
     )
 
 

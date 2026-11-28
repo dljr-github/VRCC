@@ -143,5 +143,13 @@ FRIENDLY_ERRORS = {
     ),
     "STT_JOB_FAILED": tr_noop("Transcription failed for the last utterance."),
     "MT_JOB_FAILED": tr_noop("Translation failed. The original text was sent instead."),
+    "ENGINE_FALLBACK_STT": tr_noop(
+        "The recommended voice model stopped working, so VRCC switched to the "
+        "standard voice model."
+    ),
+    "ENGINE_FALLBACK_MT": tr_noop(
+        "The recommended translation model stopped working, so VRCC switched "
+        "to the standard translation model."
+    ),
     "HANDLER_ERROR": tr_noop("An internal error occurred. See the log file for details."),
 }

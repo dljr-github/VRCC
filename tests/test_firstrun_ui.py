@@ -14,6 +14,7 @@ import pytest
 
 from vrcc.core.bus import EventBus
 from vrcc.core.config import ConfigStore, default_paths
+from vrcc.download.fetch_util import CancelFlag
 from vrcc.translate.registry import MT_MODELS
 
 
@@ -30,10 +31,15 @@ def qapp():
 class _FakeDownloadManager:
     """Minimal stand-in for DownloadManager: tracks a set of downloaded ids."""
 
+    # Pinned off so a wizard never asks the machine running the tests whether
+    # it has a usable card; a test that wants one overrides it.
+    _cuda_probe = staticmethod(lambda: False)
+
     def __init__(self, models_dir: Path) -> None:
         self._dir = Path(models_dir)
         self.models_dir = self._dir  # exposed like the real DownloadManager
         self.downloaded: set[str] = set()
+        self.cancel = CancelFlag()
 
     def is_whisper_downloaded(self, model_id: str) -> bool:
         return model_id in self.downloaded
@@ -42,10 +48,12 @@ class _FakeDownloadManager:
         return spec.id in self.downloaded
 
     def ensure_whisper(self, model_id: str) -> Path:
+        self.cancel.check()
         self.downloaded.add(model_id)
         return self.whisper_model_dir(model_id)
 
     def ensure_mt(self, spec) -> Path:
+        self.cancel.check()
         self.downloaded.add(spec.id)
         return self.mt_model_dir(spec)
 

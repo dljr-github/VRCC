@@ -271,6 +271,24 @@ def test_known_error_code_still_shows_its_own_sentence(qapp, tmp_path):
         window.close(); window.deleteLater(); bridge.detach()
 
 
+def test_engine_fallback_notices_show_their_own_sentence(qapp, tmp_path):
+    from vrcc.core.engine_fallback import NOTICE_CODES
+    from vrcc.gui.icons import FRIENDLY_ERRORS
+
+    window, bridge = _window(tmp_path)
+    try:
+        for kind, wanted in (("stt", "voice model"), ("mt", "translation model")):
+            window._on_app_error(
+                SimpleNamespace(code=NOTICE_CODES[kind], message="log text")
+            )
+            shown = window.statusBar().currentMessage()
+            assert shown != FRIENDLY_ERRORS["HANDLER_ERROR"], kind
+            assert "internal error" not in shown, kind
+            assert wanted in shown and "standard" in shown, (kind, shown)
+    finally:
+        window.close(); window.deleteLater(); bridge.detach()
+
+
 def test_blank_send_clears_the_box_and_submits_nothing(qapp, tmp_path):
     window, bridge = _window(tmp_path)
     try:

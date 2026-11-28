@@ -339,8 +339,12 @@ def test_reset_to_recommended_applies_the_advised_profile(monkeypatch):
 
 @pytest.mark.parametrize("tier", _TIERS)
 def test_preference_lists_cover_every_registry_id(tier):
-    assert set(recommend.WHISPER_PREFERENCE[tier]) == set(WHISPER_MODELS)
-    assert set(recommend.MT_PREFERENCE[tier]) == set(MT_MODELS)
+    assert set(recommend.WHISPER_PREFERENCE[tier]) == {
+        mid for mid, spec in WHISPER_MODELS.items() if not spec.experimental
+    }
+    assert set(recommend.MT_PREFERENCE[tier]) == {
+        mid for mid, spec in MT_MODELS.items() if not spec.experimental
+    }
 
 
 @pytest.mark.parametrize("tier", _TIERS)

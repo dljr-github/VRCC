@@ -106,7 +106,7 @@ def _run(monkeypatch, corpus, **kwargs):
     pytest.importorskip("whisper_normalizer")
     utts = bench_data.load_utterances(corpus, 10, kwargs.get("max_seconds"))
 
-    def fake_create(cfg, path, bus):
+    def fake_create(cfg, path, bus, models_dir=None):
         seen["cfg"] = cfg
         seen["engine"] = _StubEngine(cfg, ["w", "w", "word 0", None, "word 2", "word 0"])
         return seen["engine"]
@@ -146,6 +146,92 @@ def test_gated_scoring_keeps_app_defaults_and_marks_the_row(monkeypatch, corpus)
     assert row["utterance_set"] == bench_data.utterance_set_id(
         utts, None, None, True
     )
+
+
+def test_engine_factory_gets_the_models_dir(monkeypatch, corpus):
+    pytest.importorskip("jiwer")
+    pytest.importorskip("whisper_normalizer")
+    utts = bench_data.load_utterances(corpus, 10)
+    seen = {}
+
+    def fake_create(cfg, path, bus, **kwargs):
+        seen.update(kwargs)
+        return _StubEngine(cfg, ["w"] * len(utts))
+
+    monkeypatch.setattr(bench_stt, "create_stt_engine", fake_create)
+    bench_stt.bench_model("tiny", "cuda", utts, corpus)
+    assert seen == {"models_dir": corpus}
+
+
+def test_resolved_device_falls_back_for_engines_without_one(monkeypatch, corpus):
+    pytest.importorskip("jiwer")
+    pytest.importorskip("whisper_normalizer")
+    utts = bench_data.load_utterances(corpus, 10)
+
+    def fake_create(cfg, path, bus, **kwargs):
+        engine = _StubEngine(cfg, ["w"] * len(utts))
+        del engine._device
+        return engine
+
+    monkeypatch.setattr(bench_stt, "create_stt_engine", fake_create)
+    row = bench_stt.bench_model("tiny", "cpu", utts, corpus)
+    assert row["resolved_device"] == "cpu"
+
+
+@pytest.mark.parametrize(
+    "label, requested, expected",
+    [
+        ("llama.cpp gpu", "cuda", "cuda"),
+        ("llama.cpp cpu", "cpu", "cpu"),
+        ("llama.cpp cpu", "cuda", "cpu"),
+        ("cuda", "cuda", "cuda"),
+        ("cpu", "cpu", "cpu"),
+        ("cpu", "cuda", "cpu"),
+    ],
+)
+def test_resolved_device_is_a_device_name_not_an_engine_label(
+    monkeypatch, corpus, label, requested, expected
+):
+    pytest.importorskip("jiwer")
+    pytest.importorskip("whisper_normalizer")
+    utts = bench_data.load_utterances(corpus, 10)
+
+    def fake_create(cfg, path, bus, **kwargs):
+        engine = _StubEngine(cfg, ["w"] * len(utts))
+        engine._device = label
+        return engine
+
+    monkeypatch.setattr(bench_stt, "create_stt_engine", fake_create)
+    row = bench_stt.bench_model("tiny", requested, utts, corpus)
+    assert row["resolved_device"] == expected
+
+
+def test_default_model_ids_skip_experimental_models():
+    experimental = {m for m, s in bench_stt.WHISPER_MODELS.items() if s.experimental}
+    ids = bench_stt.default_model_ids()
+    assert experimental
+    assert not experimental & set(ids)
+    assert "small" in ids
+
+
+def _models_from_main(monkeypatch, tmp_path, *argv):
+    seen: list[str] = []
+    monkeypatch.setattr(bench_stt, "ensure_dataset", lambda data_dir: tmp_path)
+    monkeypatch.setattr(bench_stt, "ensure_models", lambda ids, _dir: seen.extend(ids))
+    monkeypatch.setattr(
+        sys, "argv",
+        ["bench_stt", "--download-only", "--models-dir", str(tmp_path), *argv],
+    )
+    assert bench_stt.main() == 0
+    return seen
+
+
+def test_bare_run_skips_experimental_models_but_an_explicit_id_is_kept(
+    monkeypatch, tmp_path
+):
+    assert _models_from_main(monkeypatch, tmp_path) == bench_stt.default_model_ids()
+    explicit = _models_from_main(monkeypatch, tmp_path, "--models", "qwen3-asr-1.7b-q8")
+    assert explicit == ["qwen3-asr-1.7b-q8"]
 
 
 def test_export_refuses_to_mix_short_and_long_rows(tmp_path, capsys):

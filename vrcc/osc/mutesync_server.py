@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import struct
+import sys
 import threading
 from typing import Callable
 from urllib.parse import urlparse
@@ -28,6 +30,23 @@ _POLL_INTERVAL_S = 0.5
 _JOIN_TIMEOUT_S = 2.0
 # Timeout for the one-shot HTTP GET against VRChat's OSCQuery service.
 _HTTP_GET_TIMEOUT_S = 2.0
+
+
+# Errors that mean a peer sent junk or hung up. Anything else coming out of a
+# request handler is a bug in our code and must not be hidden at debug level.
+_BAD_DATAGRAM_ERRORS = (UnicodeDecodeError, ValueError, IndexError, struct.error)
+_PEER_RESET_ERRORS = (ConnectionError, OSError)
+
+
+def _report_server_error(what: str, client_address, quiet: tuple) -> None:
+    """Called from a ``handle_error`` override, inside the except block."""
+    exc = sys.exc_info()[1]
+    if isinstance(exc, quiet):
+        logger.debug("dropped %s from %s: %r", what, client_address, exc)
+        return
+    logger.warning(
+        "%s handler failed for %s", what, client_address, exc_info=True
+    )
 
 
 # -- OSCQuery HTTP payloads -------------------------------------------------
@@ -180,7 +199,17 @@ class OscQueryServer:
 
         dispatcher = Dispatcher()
         dispatcher.map(MUTE_SELF_ADDRESS, self._handle_mute)
-        return ThreadingOSCUDPServer(("127.0.0.1", 0), dispatcher)
+
+        class _QuietOSCServer(ThreadingOSCUDPServer):
+            # Other local processes can hit the advertised port with non-OSC
+            # datagrams; socketserver would print a traceback for each one.
+            # Errors raised by our own handler still surface as warnings.
+            def handle_error(self, request, client_address) -> None:
+                _report_server_error(
+                    "unparseable datagram", client_address, _BAD_DATAGRAM_ERRORS
+                )
+
+        return _QuietOSCServer(("127.0.0.1", 0), dispatcher)
 
     def _handle_mute(self, addr, *osc_args) -> None:
         # pythonosc calls a no-fixed-arg handler as (address, *osc_args).
@@ -194,7 +223,15 @@ class OscQueryServer:
     def _build_http_server(self):
         from http.server import ThreadingHTTPServer
 
-        return ThreadingHTTPServer(("127.0.0.1", 0), self._make_handler())
+        class _QuietHTTPServer(ThreadingHTTPServer):
+            # VRChat or a probe can drop the connection mid-response; that is
+            # routine. Other exceptions are handler bugs and are logged.
+            def handle_error(self, request, client_address) -> None:
+                _report_server_error(
+                    "HTTP request", client_address, _PEER_RESET_ERRORS
+                )
+
+        return _QuietHTTPServer(("127.0.0.1", 0), self._make_handler())
 
     def _make_handler(self):
         from http.server import BaseHTTPRequestHandler

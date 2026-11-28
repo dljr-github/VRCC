@@ -10,7 +10,7 @@ from vrcc.core.languages import get
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
 from vrcc.translate.registry import MT_MODELS, MtModelSpec, lang_token
 
-KNOWN_FAMILIES = {"nllb", "m2m100", "madlad"}
+KNOWN_FAMILIES = {"nllb", "m2m100", "madlad", "llm"}
 
 
 # --------------------------------------------------------------------------
@@ -71,14 +71,14 @@ def test_whisper_spec_is_frozen():
 
 def test_backends_are_known():
     for spec in WHISPER_MODELS.values():
-        assert spec.backend in {"whisper", "onnx_asr", "sensevoice"}, (
+        assert spec.backend in {"whisper", "onnx_asr", "sensevoice", "qwen3_llama"}, (
             f"{spec.id}: {spec.backend!r}"
         )
 
 
 def test_runs_on_onnxruntime_matches_backend():
     for spec in WHISPER_MODELS.values():
-        assert spec.runs_on_onnxruntime == (spec.backend != "whisper")
+        assert spec.runs_on_onnxruntime == (spec.backend in {"onnx_asr", "sensevoice"})
 
 
 def test_whisper_backed_specs_have_no_onnx_asr_fields():
@@ -178,7 +178,10 @@ def test_mt_licenses_non_empty():
 
 def test_mt_spm_file_and_repo_non_empty():
     for spec in MT_MODELS.values():
-        assert spec.spm_file, f"{spec.id} missing spm_file"
+        if spec.family == "llm":
+            assert spec.gguf_file, f"{spec.id} missing gguf_file"
+        else:
+            assert spec.spm_file, f"{spec.id} missing spm_file"
         assert spec.repo, f"{spec.id} missing repo"
 
 

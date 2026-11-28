@@ -19,11 +19,22 @@ from vrcc.core.languages import LANGUAGES, Language
 class MtModelSpec:
     id: str
     repo: str
-    family: str              # "nllb" | "m2m100" | "madlad"
+    family: str              # "nllb" | "m2m100" | "madlad" | "llm"
     size_mb: int
     license: str
     spm_file: str            # tokenizer file that must exist inside the repo
     prefix_side: str         # "target" (nllb/m2m100) | "source" (madlad)
+    gguf_file: str = ""      # llm family: the one file llama-server loads
+    experimental: bool = False  # kept out of the CPU/proven ranking and auto-fetch; the wizard offers it on its own rule
+    # llm family: the Hugging Face commit the GGUF is pinned to, and the exact
+    # size and SHA-256 it must have (the repo's LFS metadata at that commit).
+    revision: str = ""
+    gguf_size: int = 0
+    gguf_sha256: str = ""
+
+    @property
+    def uses_llama_server(self) -> bool:
+        return self.family == "llm"
 
 
 MT_MODELS: dict[str, MtModelSpec] = {
@@ -83,17 +94,32 @@ MT_MODELS: dict[str, MtModelSpec] = {
             "sentencepiece.model",
             "source",
         ),
+        MtModelSpec(
+            "hy-mt1.5-1.8b-q4",
+            "tencent/HY-MT1.5-1.8B-GGUF",
+            "llm",
+            1130,
+            "Tencent HY Community License",
+            "",
+            "target",
+            gguf_file="HY-MT1.5-1.8B-Q4_K_M.gguf",
+            revision="265b2e615a7dc9b06c435dc878829ad99a512ba2",
+            gguf_size=1133080512,
+            gguf_sha256="4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7",
+            experimental=True,
+        ),
     )
 }
 
-_KNOWN_FAMILIES = ("nllb", "m2m100", "madlad")
+_KNOWN_FAMILIES = ("nllb", "m2m100", "madlad", "llm")
 
 
 def lang_token(family: str, lang: Language) -> str:
     """Render ``lang`` into the control token that ``family`` expects.
 
     nllb -> FLORES-200 code (``"jpn_Jpan"``); m2m100 -> ``"__ja__"``; madlad ->
-    ``"<2ja>"``. Raises ``ValueError`` for an unknown family.
+    ``"<2ja>"``; llm -> the display name, since a prompted model has no control
+    token. Raises ``ValueError`` for an unknown family.
     """
     if family == "nllb":
         return lang.nllb
@@ -101,6 +127,8 @@ def lang_token(family: str, lang: Language) -> str:
         return f"__{lang.m2m100}__"
     if family == "madlad":
         return f"<2{lang.m2m100}>"
+    if family == "llm":
+        return lang.display
     raise ValueError(
         f"Unknown MT family: {family!r}. Known families: {list(_KNOWN_FAMILIES)}"
     )

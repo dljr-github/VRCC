@@ -349,7 +349,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stt-model", default="tiny",
                         help="faster-whisper model id (default: tiny)")
     parser.add_argument("--mt-model", default="nllb-600M-int8",
-                        choices=sorted(MT_MODELS), help="MT model id")
+                        choices=sorted(m for m, s in MT_MODELS.items()
+                                       if not s.uses_llama_server),
+                        help="MT model id")
     parser.add_argument("--source", default="English",
                         help="source language display name, or 'auto' (default: English)")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu"),

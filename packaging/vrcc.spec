@@ -13,6 +13,8 @@ Notes:
 - ``collect_data_files("faster_whisper")`` bundles the package's assets
   directory, most importantly the Silero VAD ONNX model that
   ``vrcc.audio.vad`` loads at runtime.
+- ``packaging/fetch_llama_server.py`` stages the llama.cpp CPU build that
+  ``llama-server`` resolves at runtime; the CUDA build is downloaded on demand.
 - ``collect_dynamic_libs("ctranslate2")`` bundles ctranslate2.dll and the
   oneDNN/OpenMP runtimes next to the extension module.
 - ``collect_dynamic_libs`` for the ``nvidia.*`` wheels is best-effort: the
@@ -127,6 +129,14 @@ datas += [
     (os.path.join(REPO_ROOT, "vrcc", "audio", "gtcrn.onnx"), os.path.join("vrcc", "audio")),
     (os.path.join(REPO_ROOT, "vrcc", "audio", "GTCRN_LICENSE.txt"), os.path.join("vrcc", "audio")),
 ]
+# llama.cpp CPU build for the HY-MT model, filled by fetch_llama_server.py. It
+# lands at _internal/llama-server, which vrcc.translate.llm_proc.bundled_dir
+# looks for. A missing folder only warns, so a local dev build still works.
+_LLAMA = os.path.join(SPECPATH, "_llama", "llama-server")  # noqa: F821
+if os.path.isdir(_LLAMA):
+    datas += [(path, "llama-server") for path in glob.glob(os.path.join(_LLAMA, "*"))]
+else:
+    print("WARNING: packaging/_llama missing; run packaging/fetch_llama_server.py")
 binaries = collect_dynamic_libs("ctranslate2")
 # onnxruntime's own DLLs -- in the CUDA build this includes the CUDA execution
 # provider libraries from the onnxruntime-gpu overlay (see release.yml), which

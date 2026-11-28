@@ -31,6 +31,7 @@ from vrcc.gui import (
     settings_language_bias,
     settings_reset,
 )
+from vrcc.gui import settings_llm
 from vrcc.gui.model_labels import mt_display_name, whisper_display_name
 from vrcc.gui.widgets import combo_value, fill_spoken_languages, set_combo_value, no_wheel
 from vrcc.i18n import tr, tr_noop
@@ -268,6 +269,8 @@ def build_translation_page(dlg: "SettingsDialog") -> QWidget:
         hint.setWordWrap(True)
         form.addRow("", hint)
 
+    settings_llm.add_server_row(dlg, form)
+
     adv = QGroupBox(tr("Advanced (fine-tuning)"))
     adv_form = QFormLayout(adv)
     beam = dlg._spin(1, 10, dlg._cfg.translate.beam_size)
@@ -295,6 +298,8 @@ def build_translation_page(dlg: "SettingsDialog") -> QWidget:
     adv_form.addRow(tr("Block repeats"), norepeat)
     form.addRow(adv)
 
+    # The llama-server row stays out of this list. The Qwen3-ASR voice engine
+    # reads the same path while translation is off.
     dlg._translate_page_widgets = [adv]
     # A combo left disabled because nothing is downloaded must stay disabled,
     # so it only joins the follow-the-toggle set when it has something to offer.
@@ -309,8 +314,10 @@ def build_translation_page(dlg: "SettingsDialog") -> QWidget:
 
 def set_translation_page_enabled(dlg: "SettingsDialog", enabled: bool) -> None:
     """Grey the Translation page with the feature, the way the denoise slider
-    follows its checkbox: every control here writes a field nothing reads while
-    ``translate.enabled`` is off. The note at the top stays live, since it says
-    where to turn translation back on."""
+    follows its checkbox: every control in ``_translate_page_widgets`` writes a
+    field nothing reads while ``translate.enabled`` is off. The llama-server row
+    is not in that list, because the Qwen3-ASR voice model reads the same path.
+    The note at the top stays live, since it says where to turn translation
+    back on."""
     for widget in getattr(dlg, "_translate_page_widgets", ()):
         widget.setEnabled(bool(enabled))

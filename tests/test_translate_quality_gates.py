@@ -61,14 +61,16 @@ def test_recommended_models_lead_with_the_measured_best_family():
 def test_every_tier_can_reach_every_registered_model():
     """best_downloaded walks these lists and takes the first id present on
     disk. A model missing from a tier's walk is unreachable there however the
-    user got it, so the walk has to cover the registry exactly.
+    user got it, so the walk has to cover the registry exactly, bar the experimental
+    models, which are only ever picked by hand.
 
     No ordering assertion beyond the head: gpu_high deliberately leads with the
     larger models and falls back to the smaller ones, so there is no single
     size ordering that holds across tiers.
     """
     for tier, order in MT_PREFERENCE.items():
-        assert set(order) == set(MT_MODELS), tier
+        recommendable = {mid for mid, s in MT_MODELS.items() if not s.experimental}
+        assert set(order) == recommendable, tier
         assert len(order) == len(set(order)), tier
 
 

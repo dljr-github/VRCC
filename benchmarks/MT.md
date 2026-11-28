@@ -190,3 +190,7 @@ The GGUF downloads once from `tencent/HY-MT1.5-1.8B-GGUF`. `--gpu-layers 0`
 runs it on the CPU. HY-MT1.5 is under the Tencent HY Community License,
 which does not apply in the European Union, the United Kingdom or South
 Korea.
+
+There is no GPU run of HY-MT in this document. Every HY-MT row above is a
+CPU run, so nothing here measures its speed or its translation quality on a
+graphics card.

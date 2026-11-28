@@ -136,6 +136,7 @@ class _Reloader:
         bus,
         loaded,
         spawn=None,
+        loader_alive=None,
     ):
         self._pipeline = pipeline
         self._build = build            # build(kind, target_id) -> (engine|None, id|None)
@@ -146,6 +147,8 @@ class _Reloader:
         self._bus = bus
         self._loaded = dict(loaded)    # {"stt": id|None, "mt": id|None}
         self._spawn = spawn or _spawn_daemon
+        # The startup EngineLoader owns the engines until it finishes.
+        self._loader_alive = loader_alive or (lambda: False)
         # Set by run() to the on_model_change closure so coalesced kinds are
         # re-evaluated against the current config.
         self._on_pending: Callable[[str], None] | None = None
@@ -184,6 +187,31 @@ class _Reloader:
             self._forced.discard(kind)
             self._busy = True
         self._start(kind, target_id)
+
+    def release(self, kind: str, model_id: str) -> None:
+        """(GUI thread) Unload ``kind``'s engine when it runs ``model_id``, so
+        the files it holds open can be deleted. ``kind`` is ``"stt"`` or
+        ``"mt"``, or the Models window's ``"whisper"`` for the first.
+
+        The pipeline carries on without that engine until a model is picked in
+        Settings. Raises while a swap or the startup load is running, since
+        that thread may be using the very model being removed.
+        """
+        kind = "stt" if kind == "whisper" else kind
+        with self._lock:
+            if self._busy or self._loader_alive():
+                raise RuntimeError(
+                    tr("Models are still loading or switching. Try again in a moment.")
+                )
+            if self._loaded.get(kind) != model_id:
+                return
+        detach = (
+            self._pipeline.detach_stt if kind == "stt" else self._pipeline.detach_mt
+        )
+        old = detach()
+        if old is not None:
+            old.unload()
+        self._loaded[kind] = None
 
     def _start(self, kind: str, target_id) -> None:
         self._set_swapping(True)

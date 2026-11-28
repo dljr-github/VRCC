@@ -10,28 +10,32 @@ errors propagate.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import shutil
 import tarfile
 import urllib.request
 from pathlib import Path, PurePosixPath
-from typing import Callable, TypeVar
+from typing import Callable
 
-import huggingface_hub
 from faster_whisper import download_model
 from huggingface_hub import snapshot_download
 from huggingface_hub.utils import tqdm as _HfTqdm
 
 from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
+from vrcc.download import fetch_util
+from vrcc.download.fetch_util import HF_MIRROR as _HF_MIRROR
 from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
-from vrcc.translate.registry import MtModelSpec
+from vrcc.translate import llm_proc, llm_release
+from vrcc.translate.llm_proc import (
+    clean_server_path, clear_server_cache, find_gguf, find_servers, gguf_dirs,
+    gpu_capable,
+)
+from vrcc.translate.registry import MT_MODELS, MtModelSpec
 
 _MODEL_BIN = "model.bin"
 _KINDS = ("mt", "whisper")
-_HF_MIRROR = "https://hf-mirror.com"
 # Connect/read timeout for the archive fetch. Generous: this is a multi-hundred
 # MB download over whatever connection the user has, and the read timeout
 # applies per chunk, not to the whole transfer.
@@ -40,49 +44,17 @@ _ARCHIVE_TIMEOUT_S = 60
 _PROGRESS_STEP_BYTES = 1024 * 1024
 
 _log = logging.getLogger(__name__)
-_T = TypeVar("_T")
 
 
-@contextlib.contextmanager
-def _hf_endpoint(url: str):
-    """Point every huggingface_hub download route at ``url`` for the
-    duration of the block, then restore the prior state exactly.
+def _cuda_eligible() -> bool:
+    """A build is only worth fetching for a card the engines will run it on."""
+    from vrcc.core import hardware
 
-    ``download_model`` calls ``snapshot_download`` internally with no
-    ``endpoint`` argument, so it reads ``huggingface_hub.constants.ENDPOINT``
-    at call time; overriding that constant (plus the env var some code paths
-    re-read) redirects both callers with one mechanism.
-    """
-    prior_env = os.environ.get("HF_ENDPOINT")
-    prior_const = huggingface_hub.constants.ENDPOINT
-    os.environ["HF_ENDPOINT"] = url
-    huggingface_hub.constants.ENDPOINT = url
-    try:
-        yield
-    finally:
-        if prior_env is None:
-            os.environ.pop("HF_ENDPOINT", None)
-        else:
-            os.environ["HF_ENDPOINT"] = prior_env
-        huggingface_hub.constants.ENDPOINT = prior_const
-
-
-def _with_mirror_fallback(primary: Callable[[], _T]) -> _T:
-    """Run ``primary``; on failure retry once against the hf-mirror.com
-    endpoint (skipped if that mirror is already active, so a mirror failure
-    doesn't retry itself). A retry failure chains from the original error so
-    the caller's dialog still shows a real cause."""
-    try:
-        return primary()
-    except Exception as primary_err:
-        if huggingface_hub.constants.ENDPOINT == _HF_MIRROR:
-            raise
-        _log.info("Primary download failed, retrying via hf-mirror.com: %s", primary_err)
-        try:
-            with _hf_endpoint(_HF_MIRROR):
-                return primary()
-        except Exception as mirror_err:
-            raise mirror_err from primary_err
+    return llm_release.cuda_eligible(
+        1 if hardware.can_run_cuda() else 0,
+        hardware.compute_capability(0),
+        hardware.driver_version(),
+    )
 
 
 def _required_files(spec: WhisperSpec) -> list[str]:
@@ -106,6 +78,18 @@ def _required_files(spec: WhisperSpec) -> list[str]:
     ]
 
 
+def _server_in_use(server: Path) -> bool:
+    """Whether a program runs from ``server``: its image refuses a write open."""
+    exe = server / llm_proc._SERVER_NAME
+    if not exe.is_file():
+        return False
+    try:
+        open(exe, "ab").close()
+    except OSError:
+        return True
+    return False
+
+
 class _ProgressReader:
     """Read-only file wrapper that publishes :class:`DownloadProgress` as bytes
     go by.
@@ -118,8 +102,12 @@ class _ProgressReader:
     of events on the bus for a single download.
     """
 
-    def __init__(self, stream, bus: EventBus, model_id: str, total: int) -> None:
+    def __init__(
+        self, stream, bus: EventBus, model_id: str, total: int,
+        cancel: fetch_util.CancelFlag | None = None,
+    ) -> None:
         self._stream = stream
+        self._cancel = cancel
         self._bus = bus
         self._model_id = model_id
         self._total = total
@@ -127,6 +115,8 @@ class _ProgressReader:
         self._published = 0
 
     def read(self, size: int = -1) -> bytes:
+        if self._cancel is not None:
+            self._cancel.check()
         chunk = self._stream.read(size)
         if chunk:
             self._seen += len(chunk)
@@ -143,9 +133,21 @@ class _ProgressReader:
 
 
 class DownloadManager:
-    def __init__(self, models_dir: Path, bus: EventBus) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        bus: EventBus,
+        llm_server_hint: Callable[[], str] = lambda: "",
+        cuda_probe: Callable[[], bool] | None = None,
+    ) -> None:
         self._models_dir = Path(models_dir)
         self._bus = bus
+        # The configured llama-server path, read live so a Settings edit counts.
+        self._llm_server_hint = llm_server_hint
+        self._cuda_probe = cuda_probe or _cuda_eligible
+        self.cancel = fetch_util.CancelFlag()
+        for folder in (self._models_dir, self._models_dir / "mt", self._models_dir / "whisper"):
+            fetch_util.sweep_deleting(folder)
 
     # -- paths -------------------------------------------------------------
 
@@ -162,12 +164,29 @@ class DownloadManager:
     # -- presence checks ---------------------------------------------------
 
     def is_mt_downloaded(self, spec: MtModelSpec) -> bool:
+        if spec.uses_llama_server:
+            return (
+                find_gguf(spec, self._models_dir) is not None
+                and self._llm_server_present()
+            )
         d = self.mt_model_dir(spec)
         return (d / _MODEL_BIN).is_file() and (d / spec.spm_file).is_file()
+
+    def _llm_server_present(self) -> bool:
+        """A usable llama-server exists. On a machine that qualifies for the
+        CUDA build, one without a GPU backend (the bundled CPU build) does not
+        count, so the row offers the download that makes the card useful."""
+        hint = clean_server_path(self._llm_server_hint())
+        servers = find_servers(hint, self._models_dir)
+        if hint or not servers:
+            return bool(servers)
+        return not self._cuda_probe() or any(gpu_capable(p) for p in servers)
 
     def is_whisper_downloaded(self, model_id: str) -> bool:
         d = self.whisper_model_dir(model_id)
         spec = WHISPER_MODELS.get(model_id)
+        if spec is not None and spec.uses_llama_server:
+            return not spec.missing_files(d) and self._llm_server_present()
         if spec is not None and spec.backend != "whisper":
             return all((d / name).is_file() for name in _required_files(spec))
         return (d / _MODEL_BIN).is_file()
@@ -181,52 +200,78 @@ class DownloadManager:
         ``done=True``. Returns the model dir; ``snapshot_download`` exceptions
         propagate.
         """
+        self.cancel.check()
         target = self.mt_model_dir(spec)
         if self.is_mt_downloaded(spec):
             self._publish_done(spec.id)
             return target
 
+        if spec.uses_llama_server:
+            self._require_usable_hint()
+            if find_gguf(spec, self._models_dir) is None:
+                self._fetch_gguf(spec, target)
+            self._ensure_llm_server(spec.id)
+            self._publish_done(spec.id)
+            return target
         # Full-repo download (no allow_patterns): CT2 repos vary in filenames,
         # so an over-narrow pattern is riskier than a few extra kB.
-        _with_mirror_fallback(
+        stage = fetch_util.stage_dir(target)
+        fetch_util.with_mirror_fallback(
             lambda: snapshot_download(
                 repo_id=spec.repo,
-                local_dir=str(target),
+                local_dir=str(stage),
                 tqdm_class=self._progress_tqdm(spec.id),
             )
         )
+        fetch_util.commit_staged(stage, target)
         self._publish_done(spec.id)
         return target
 
     def ensure_whisper(self, model_id: str) -> Path:
         """Download the voice model unless already present.
 
-        Specs carrying an ``archive_url`` (SenseVoice) fetch and unpack that
+        Qwen3-ASR (llama.cpp) fetches its two pinned GGUF files, then the
+        llama-server build unless the app already has a usable one. Specs
+        carrying an ``archive_url`` (SenseVoice) fetch and unpack that
         archive; onnx-asr models (Parakeet) come from their HF repo via
         ``snapshot_download`` (with byte progress, restricted to the files
         onnx-asr needs); faster-whisper models via ``download_model`` (no
         byte-level progress hook, so only the terminal ``done=True`` is
         published). Returns the model dir; downloader exceptions propagate.
         """
+        self.cancel.check()
         target = self.whisper_model_dir(model_id)
         if self.is_whisper_downloaded(model_id):
             self._publish_done(model_id)
             return target
 
         spec = WHISPER_MODELS.get(model_id)
-        if spec is not None and spec.archive_url:
-            self._download_archive(spec, target)
+        if spec is not None and spec.uses_llama_server:
+            self._require_usable_hint()
+            self._fetch_qwen3(spec, target)
+            self._ensure_llm_server(model_id)
+        elif spec is not None and spec.archive_url:
+            stage = fetch_util.stage_dir(target)
+            shutil.rmtree(stage, ignore_errors=True)
+            self._download_archive(spec, stage)
+            fetch_util.commit_staged(stage, target)
         elif spec is not None and spec.backend == "onnx_asr":
-            _with_mirror_fallback(
+            stage = fetch_util.stage_dir(target)
+            fetch_util.with_mirror_fallback(
                 lambda: snapshot_download(
                     repo_id=spec.repo,
-                    local_dir=str(target),
+                    local_dir=str(stage),
                     allow_patterns=_required_files(spec),
                     tqdm_class=self._progress_tqdm(model_id),
                 )
             )
+            fetch_util.commit_staged(stage, target)
         else:
-            _with_mirror_fallback(lambda: download_model(model_id, output_dir=str(target)))
+            stage = fetch_util.stage_dir(target)
+            fetch_util.with_mirror_fallback(
+                lambda: download_model(model_id, output_dir=str(stage))
+            )
+            fetch_util.commit_staged(stage, target)
         self._publish_done(model_id)
         return target
 
@@ -249,7 +294,7 @@ class DownloadManager:
         url = spec.archive_url
         with urllib.request.urlopen(url, timeout=_ARCHIVE_TIMEOUT_S) as response:
             total = int(response.headers.get("Content-Length") or 0)
-            stream = _ProgressReader(response, self._bus, spec.id, total)
+            stream = _ProgressReader(response, self._bus, spec.id, total, self.cancel)
             with tarfile.open(fileobj=stream, mode="r|bz2") as archive:
                 for member in archive:
                     name = PurePosixPath(member.name).name
@@ -269,11 +314,83 @@ class DownloadManager:
                 f"{', '.join(missing)}"
             )
 
+    def _require_usable_hint(self) -> None:
+        """A configured path is the only server the engines use, so no download can fix it."""
+        hint = clean_server_path(self._llm_server_hint())
+        if hint and not find_servers(hint, self._models_dir):
+            raise RuntimeError(
+                f"The llama-server path in Settings does not point to a file: {hint}. "
+                "Correct it in Settings, Translation, or clear the field."
+            )
+
+    def _ensure_llm_server(self, model_id: str) -> None:
+        """Install the pinned llama-server build unless a usable one exists."""
+        if self._llm_server_present():
+            return
+        llm_release.install(
+            "cuda" if self._cuda_probe() else "cpu",
+            self._models_dir,
+            lambda done, total: self._step(model_id, done, total),
+        )
+        clear_server_cache()
+
+    def _step(self, model_id: str, done: int, total: int) -> None:
+        self.cancel.check()
+        self._bus.publish(DownloadProgress(model_id, done, total))
+
+    def _fetch_qwen3(self, spec: WhisperSpec, target: Path) -> None:
+        """Fetch the pinned revision's files, skipping any already whole."""
+        wanted = spec.missing_files(target)
+        if wanted:
+            self._snapshot(
+                spec, target, wanted, mirror=False, revision=spec.revision
+            )
+            left = spec.missing_files(target)
+            if left:
+                raise RuntimeError(
+                    f"{', '.join(left)} downloaded with the wrong size; "
+                    "try the download again."
+                )
+
+    def _fetch_gguf(self, spec: MtModelSpec, target: Path) -> None:
+        """Download the pinned GGUF into a staging folder, check its size and
+        hash, and only then move it where the presence check looks. The mirror
+        is allowed only because the hash is checked."""
+        stage = fetch_util.stage_dir(target)
+        self._snapshot(
+            spec, stage, [spec.gguf_file],
+            mirror=bool(spec.gguf_sha256), revision=spec.revision or None,
+        )
+        staged = stage / spec.gguf_file
+        try:
+            fetch_util.verify_file(staged, spec.gguf_size, spec.gguf_sha256)
+        except RuntimeError:
+            staged.unlink(missing_ok=True)
+            raise
+        target.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, target / spec.gguf_file)
+        shutil.rmtree(stage, ignore_errors=True)
+
+    def _snapshot(
+        self, spec, target: Path, patterns: list[str], *, mirror: bool = True, **extra
+    ) -> None:
+        fetch_util.with_mirror_fallback(
+            lambda: snapshot_download(
+                repo_id=spec.repo,
+                local_dir=str(target),
+                allow_patterns=patterns,
+                tqdm_class=self._progress_tqdm(spec.id),
+                **extra,
+            ),
+            allow_mirror=mirror,
+        )
+
     # -- delete ------------------------------------------------------------
 
     def delete(self, kind: str, model_id: str) -> None:
         """Remove a downloaded model's directory tree. ``kind`` is ``"mt"`` or
-        ``"whisper"`` (else ``ValueError``); a missing dir is a no-op.
+        ``"whisper"`` (else ``ValueError``); a missing dir is a no-op. A model
+        in use raises and leaves its files untouched.
         """
         if kind == "mt":
             target = self._models_dir / "mt" / model_id
@@ -284,9 +401,51 @@ class DownloadManager:
                 f"Unknown model kind: {kind!r}. Expected one of {list(_KINDS)}."
             )
         if target.exists():
-            shutil.rmtree(target)
+            fetch_util.remove_tree(target)
+        stage = fetch_util.stage_dir(target)
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+        spec = (MT_MODELS if kind == "mt" else WHISPER_MODELS).get(model_id)
+        if spec is not None and spec.uses_llama_server:
+            if kind == "mt":
+                # The bench tool's copy would otherwise keep the row "downloaded".
+                for folder in gguf_dirs(spec, self._models_dir):
+                    if folder.exists():
+                        fetch_util.remove_tree(folder)
+            self._prune_llm_server()
 
     # -- internals ---------------------------------------------------------
+
+    def _prune_llm_server(self) -> None:
+        """Remove the downloaded llama-server once no llama.cpp model needs it.
+        A folder in use stays: it only caches the build."""
+        server = self._models_dir / "llama-server"
+        if not server.exists() or self._llm_model_installed():
+            return
+        if _server_in_use(server):
+            _log.warning("Left %s in place; a server is running from it.", server)
+            return
+        try:
+            fetch_util.remove_tree(server)
+        except OSError:
+            _log.warning(
+                "Left %s in place; a file in it is in use.", server, exc_info=True
+            )
+        else:
+            clear_server_cache()
+
+    def _llm_model_installed(self) -> bool:
+        """Whether a downloaded llama.cpp model, translation or voice, still
+        depends on the shared llama-server folder."""
+        return any(
+            find_gguf(s, self._models_dir) is not None
+            for s in MT_MODELS.values()
+            if s.uses_llama_server
+        ) or any(
+            not s.missing_files(self.whisper_model_dir(s.id))
+            for s in WHISPER_MODELS.values()
+            if s.uses_llama_server
+        )
 
     def _progress_tqdm(self, model_id: str) -> type:
         """A tqdm class for ``snapshot_download`` that publishes
@@ -299,6 +458,7 @@ class DownloadManager:
         until ``total`` is known.
         """
         bus = self._bus
+        cancel = self.cancel
 
         class _ProgressTqdm(_HfTqdm):  # type: ignore[misc, valid-type]
             def __init__(self, *args, **kwargs) -> None:
@@ -312,6 +472,7 @@ class DownloadManager:
                 super().__init__(*args, **kwargs)
 
             def update(self, n: float | None = 1) -> bool | None:
+                cancel.check()
                 displayed = super().update(n)
                 if self._publishes:
                     if n:

@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from vrcc.core.bus import EventBus
 from vrcc.core.config import AppConfig, OscConfig
@@ -254,3 +255,24 @@ def fill_stt_queue(pipeline: Pipeline, start: int = 0) -> None:
     """Fill the STT queue to capacity with final jobs nothing will drain."""
     for i in range(start, start + JOB_QUEUE_MAX):
         pipeline._stt_queue.put_nowait(_SttJob(i, sample(), False, i))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_server_lookup():
+    from vrcc.translate import llm_proc
+
+    llm_proc.clear_server_cache()
+    yield
+    llm_proc.clear_server_cache()
+
+
+@pytest.fixture
+def make_dm(tmp_path):
+    """A DownloadManager over ``tmp_path`` with a fixed CUDA probe."""
+    from vrcc.core.bus import EventBus
+    from vrcc.download.manager import DownloadManager
+
+    def build(bus=None, cuda=False):
+        return DownloadManager(tmp_path, bus or EventBus(), cuda_probe=lambda: cuda)
+
+    return build

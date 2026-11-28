@@ -23,6 +23,7 @@ _MT_DISPLAY_NAMES: dict[str, str] = {
     "m2m100-418M-int8": tr_noop("M2M100 418M"),
     "m2m100-1.2B-int8": tr_noop("M2M100 1.2B"),
     "madlad400-3b": tr_noop("MADLAD-400 3B"),
+    "hy-mt1.5-1.8b-q4": tr_noop("HY-MT1.5 1.8B"),
 }
 
 # whisper_display_name() returns registry labels via tr(); the registry itself is
@@ -39,6 +40,8 @@ _WHISPER_LABEL_MARKERS = (
     tr_noop("Distil-Small (English)"),
     tr_noop("Parakeet v3 (European languages)"),
     tr_noop("SenseVoice (Chinese/Japanese/Korean/English)"),
+    tr_noop("Qwen3-ASR 1.7B (Apache-2.0)"),
+    tr_noop("Qwen3-ASR 0.6B (Apache-2.0)"),
 )
 
 # Same deal for WhisperSpec.language_note: the registry holds the English
@@ -85,6 +88,8 @@ _WHISPER_LEAD_INS: dict[str, str] = {
     "distil-small.en": tr_noop("Fast, small download"),
     "parakeet-tdt-0.6b-v3": tr_noop("Very accurate and fast"),
     "sense-voice-small": tr_noop("Fast and accurate, small download"),
+    "qwen3-asr-1.7b-q8": tr_noop("Recommended with an NVIDIA card"),
+    "qwen3-asr-0.6b-q8": tr_noop("Recommended with an NVIDIA card"),
 }
 
 # The M2M entries read as they do because they are measured, not because they
@@ -99,6 +104,7 @@ _MT_LEAD_INS: dict[str, str] = {
     "m2m100-418M-int8": tr_noop("Balanced"),
     "m2m100-1.2B-int8": tr_noop("Higher quality"),
     "madlad400-3b": tr_noop("Best quality (large)"),
+    "hy-mt1.5-1.8b-q4": tr_noop("Recommended with an NVIDIA card"),
 }
 
 
@@ -168,6 +174,10 @@ def model_blurb(kind: str, model_id: str) -> str:
         # one of them would steer the user without telling them what it costs.
         if "NC" in spec.license:
             blurb += " · " + tr("personal use only")
+        elif spec.uses_llama_server:
+            blurb += " · " + tr(
+                "not licensed in the EU, UK or South Korea"
+            )
         elif spec.family == "m2m100":
             blurb += " · " + tr(
                 "fine for paid streaming, less accurate than NLLB"

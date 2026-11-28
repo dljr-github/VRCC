@@ -13,13 +13,20 @@ from __future__ import annotations
 
 import logging
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from vrcc.core import hardware, recommend
-from vrcc.core.bench_tables import mt_vram_table, stt_vram_table
+from vrcc.core.bench_tables import (
+    LLAMA_MT_VRAM_MB,
+    LLAMA_STT_VRAM_MB,
+    mt_vram_table,
+    stt_vram_table,
+)
 from vrcc.gui import mt_prompts
 from vrcc.i18n import tr
-from vrcc.stt.registry import WHISPER_MODELS
+from vrcc.stt.registry import WHISPER_MODELS, WhisperSpec
+from vrcc.translate.llm_prompts import HY_MT_LANGUAGES
 from vrcc.translate.registry import MT_MODELS
 
 logger = logging.getLogger("vrcc.gui.model_fit")
@@ -84,6 +91,10 @@ def vram_warning(
         peak_mb = stt_vram_table(compute).get(model_id)
         if peak_mb is None:
             peak_mb = mt_vram_table(compute).get(model_id)
+        if peak_mb is None:
+            peak_mb = LLAMA_STT_VRAM_MB.get(model_id)
+        if peak_mb is None:
+            peak_mb = LLAMA_MT_VRAM_MB.get(model_id)
     need_mb = peak_mb if peak_mb is not None else size_mb * _VRAM_OVERHEAD
     if need_mb <= recommend.vram_budget_mb(total // 1024**2, compute):
         return None
@@ -158,6 +169,28 @@ def collapsed_target(cfg, model_id: str) -> tuple[str, str] | None:
     return None
 
 
+def license_prompt(spec) -> str:
+    """The terms to confirm before downloading ``spec``, or ``""`` when it
+    carries none beyond what its row already says."""
+    if not spec.uses_llama_server:
+        return ""
+    if isinstance(spec, WhisperSpec):
+        return tr(
+            "Qwen3-ASR is licensed Apache-2.0. It runs through llama.cpp's "
+            "llama-server, which is downloaded too unless the app already has "
+            "it (about 600 MB for the NVIDIA graphics card build, 25 MB "
+            "otherwise). It is built for an NVIDIA graphics card and runs "
+            "slower on the processor. Download anyway?"
+        )
+    return tr(
+        "HY-MT1.5 is under the Tencent HY Community License, which does not "
+        "apply in the European Union, the United Kingdom or South Korea. It "
+        "runs through llama.cpp's llama-server, which is downloaded too unless "
+        "the app already has it (about 600 MB for the NVIDIA graphics card "
+        "build, 25 MB otherwise). Download anyway?"
+    )
+
+
 def row_note(cfg, kind: str, model_id: str, display_name: str, fits: dict) -> str:
     """The warnings one Models-window row carries, or ``""``.
 
@@ -177,7 +210,103 @@ def row_note(cfg, kind: str, model_id: str, display_name: str, fits: dict) -> st
                 language=collapsed[0], name=display_name, other=collapsed[1],
             )
         )
+    spec = MT_MODELS.get(model_id) if kind == "mt" else None
+    if spec is not None and spec.uses_llama_server:
+        for name in cfg.translate.targets:
+            if name not in HY_MT_LANGUAGES:
+                notes.append(
+                    tr(
+                        "{name} cannot translate into {language}, so that "
+                        "line is left out.",
+                        name=display_name, language=name,
+                    )
+                )
     fit = fits.get(model_id)
     if fit:
         notes.append(fit)
     return " ".join(notes)
+
+
+# -- Llama.cpp engine recommendation -----------------------------------------
+
+QWEN3_LARGE = "qwen3-asr-1.7b-q8"
+QWEN3_SMALL = "qwen3-asr-0.6b-q8"
+HY_MT = "hy-mt1.5-1.8b-q4"
+
+
+@dataclass(frozen=True)
+class LlamaRecommendation:
+    """What the wizard may pre-select. ``voice`` and ``translate`` are model
+    ids or ``None``; ``reason`` is one plain sentence, empty when both are
+    ``None`` so a machine that cannot run them is told nothing."""
+
+    voice: str | None
+    translate: str | None
+    reason: str
+
+
+_NONE = LlamaRecommendation(None, None, "")
+
+
+def llama_recommendation(eligible: bool, total_mb: int | None) -> LlamaRecommendation:
+    """Pure core of :func:`recommends_llama_engines`.
+
+    Each engine is its own llama-server process, so the measured peaks add. The
+    card must also leave the VRChat reserve the ranking uses. Unlike
+    ``recommend.vram_budget_mb`` there is no floor model to fall back to, so a
+    card without room gets nothing.
+    """
+    if not eligible or not total_mb:
+        return _NONE
+    room = total_mb - recommend._VRCHAT_RESERVE_MB
+    mt = LLAMA_MT_VRAM_MB[HY_MT]
+    options = (
+        (QWEN3_LARGE, True), (QWEN3_SMALL, True), (QWEN3_LARGE, False),
+        (QWEN3_SMALL, False), (None, True),
+    )
+    for voice, with_mt in options:
+        need = (LLAMA_STT_VRAM_MB[voice] if voice else 0) + (mt if with_mt else 0)
+        if need <= room:
+            break
+    else:
+        return _NONE
+    translate = HY_MT if with_mt else None
+    if voice and translate:
+        reason = tr(
+            "Your graphics card can run Qwen3-ASR and HY-MT, the recommended "
+            "voice and translation models."
+        )
+    elif voice:
+        reason = tr(
+            "Your graphics card can run Qwen3-ASR, the recommended voice "
+            "model."
+        )
+    else:
+        reason = tr(
+            "Your graphics card can run HY-MT, the recommended translation "
+            "model."
+        )
+    return LlamaRecommendation(voice, translate, reason)
+
+
+def recommends_llama_engines(
+    device: str = "auto", device_index: int = 0, cuda_probe=None
+) -> LlamaRecommendation:
+    """The first-run wizard's call: should Qwen3-ASR and HY-MT be pre-selected?
+
+    Uses the downloader's own CUDA rule (``manager._cuda_eligible``: driver 580,
+    compute 7.5) so nothing is offered that the downloaded build cannot run, and
+    the measured peaks against the card ``device_index``. A processor device, a
+    machine without an eligible card or too little memory returns an empty
+    recommendation. ``cuda_probe`` replaces the eligibility check in tests.
+    """
+    if device == "cpu":
+        return _NONE
+    if cuda_probe is None:
+        from vrcc.download import manager
+
+        cuda_probe = manager._cuda_eligible
+    if not cuda_probe():
+        return _NONE
+    total = hardware.total_vram_bytes(device_index)
+    return llama_recommendation(True, None if total is None else total // 1024**2)
