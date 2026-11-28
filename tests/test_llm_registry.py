@@ -10,8 +10,6 @@ from pathlib import Path
 import pytest
 
 from vrcc.core import recommend
-from vrcc.core.bus import EventBus
-from vrcc.download.manager import DownloadManager
 from vrcc.gui import model_fit, model_labels
 from vrcc.translate import llm_proc
 from vrcc.translate.registry import MT_MODELS, collapses_onto, distinct_targets, lang_token

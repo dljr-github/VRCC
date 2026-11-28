@@ -14,7 +14,6 @@ from vrcc.core.bus import EventBus
 from vrcc.core.config import AppConfig
 from vrcc.core.events import DownloadProgress
 from vrcc.download import manager
-from vrcc.download.manager import DownloadManager
 from vrcc.gui import model_fit, model_labels, model_prompts
 from vrcc.stt.registry import WHISPER_MODELS
 from vrcc.translate import llm_proc
