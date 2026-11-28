@@ -3,10 +3,13 @@ manager, and loopback calls that ignore a proxy. No network, no model."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import urllib.request
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +20,11 @@ from vrcc.stt.registry import WHISPER_MODELS
 from vrcc.translate import llm_proc
 from vrcc.translate.registry import MT_MODELS
 
-SPEC = MT_MODELS["hy-mt1.5-1.8b-q4"]
+SPEC = replace(
+    MT_MODELS["hy-mt1.5-1.8b-q4"],
+    gguf_size=1,
+    gguf_sha256=hashlib.sha256(b"x").hexdigest(),
+)
 QWEN = WHISPER_MODELS["qwen3-asr-0.6b-q8"]
 
 
@@ -36,9 +43,9 @@ def put_downloaded_server(root):
     return path
 
 
-def put_gguf(root):
-    folder = root / "mt" / SPEC.id
-    folder.mkdir(parents=True)
+def put_gguf(root, folder=None):
+    folder = folder or root / "mt" / SPEC.id
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / SPEC.gguf_file).write_bytes(b"x")
 
 
@@ -125,7 +132,7 @@ def test_a_blank_hint_still_downloads_the_model_and_a_server(tmp_path, monkeypat
 
     def fake_snapshot(**kw):
         calls.append("gguf")
-        put_gguf(tmp_path)
+        put_gguf(tmp_path, Path(kw["local_dir"]))
 
     def fake_install(variant, models_dir, progress):
         calls.append(variant)
@@ -190,7 +197,7 @@ def test_a_working_path_fetches_the_model_and_never_installs_a_server(
 
     def fake_snapshot(**kw):
         fetched.append(kw["allow_patterns"])
-        put_gguf(tmp_path)
+        put_gguf(tmp_path, Path(kw["local_dir"]))
 
     monkeypatch.setattr(manager_mod, "snapshot_download", fake_snapshot)
     monkeypatch.setattr(

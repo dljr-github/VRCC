@@ -184,6 +184,59 @@ the next start. Its own **Don't show this again** button dismisses it for
 good instead, whether or not every row has passed. Settings, on the Simple
 page, brings it back either way.
 
+### What your PC needs
+
+VRCC runs on Windows 10 or 11 with no graphics card at all. The CPU build and
+the proven default models (Parakeet or whisper `small` for speech, NLLB for
+translation) keep up on a processor, so a PC without a usable NVIDIA card
+loses nothing but a little speed and is never asked to try anything heavier.
+
+VRCC recommends two newer models where the hardware fits: Qwen3-ASR for speech
+and HY-MT1.5 for translation. Both run through llama.cpp on the graphics card,
+and the first-run wizard ticks them for you when the card can carry them. You
+can untick either one. The card has to be an NVIDIA GeForce RTX 20 series or
+newer (compute capability 7.5), on driver 580 or newer, because the CUDA build of
+llama.cpp that VRCC downloads needs both. Older cards and older drivers stay
+on the default models.
+
+What was measured so far, and what was not:
+
+- Qwen3-ASR 1.7B, on an RTX 5090 with FLEURS read speech, made fewer errors than
+  `sense-voice-small` and `large-v3-turbo` in Japanese (5.3% against 6.3% and
+  6.6%), Korean (3.3% against 8.0% and 4.7%) and Chinese (6.3% against 8.0% and
+  9.0%), and on short English clips (1.9% against 5.2% and 3.5%). Gaps of about
+  a point are within what one pass can show. The 0.6B model was not clearly
+  ahead for Japanese, Korean and Chinese. Details and limits are in
+  [benchmarks/QWEN3_ASR.md](benchmarks/QWEN3_ASR.md).
+- HY-MT1.5, on a CPU only, dropped numbers from 39 of 928 number-bearing
+  translation pairs where NLLB 600M dropped 134, and put a dialogue dash in
+  front of no short fragment where NLLB did so 11% of the time. It was not
+  measured on a graphics card, and its translation quality was not compared
+  with NLLB beyond those counts. See the last section of
+  [benchmarks/MT.md](benchmarks/MT.md).
+- Neither model was measured on recorded VRChat speech.
+
+Memory is the other limit. VRCC keeps 8 GB free for VRChat, and each model
+runs in its own process. Measured on an RTX 5090 with llama.cpp b12171, the
+Qwen3-ASR 1.7B model peaks at about 3.7 GB, the 0.6B model at about 2.4 GB,
+and HY-MT1.5 at about 1.8 GB (`tools/bench_hymt_vram.py` for HY-MT; the
+Qwen3-ASR figures come from the bench on the `stt-qwen3-asr-bench` branch).
+
+Sizes are in binary gigabytes, the unit Windows shows. The thresholds are
+pinned to the code by `tests/test_readme_vram.py`.
+
+| Card memory | What the wizard picks |
+| ----------- | --------------------- |
+| 13.5 GB or more | Qwen3-ASR 1.7B and HY-MT1.5 |
+| 12.2 GB up to 13.5 GB | Qwen3-ASR 0.6B and HY-MT1.5 |
+| 11.7 GB up to 12.2 GB | Qwen3-ASR 1.7B, default translation |
+| 10.4 GB up to 11.7 GB | Qwen3-ASR 0.6B, default translation |
+| 9.8 GB up to 10.4 GB | HY-MT1.5, default speech model |
+| Under 9.8 GB | The proven defaults, nothing else offered |
+
+If a llama.cpp model cannot start while VRCC is running, the proven engine
+takes over for that session.
+
 ## Usage
 
 1. Start VRChat and enable OSC: **Action menu → Options → OSC → Enabled**.
@@ -365,11 +418,11 @@ downloads; check that a model's license fits your use:
 - Whisper models: **MIT** (OpenAI weights, SYSTRAN CT2 conversions).
 - **Parakeet** (`parakeet-tdt-0.6b-v3`): **CC-BY-4.0** (NVIDIA weights,
   istupakov ONNX export).
-- **HY-MT1.5** (`hy-mt1.5-1.8b-q4`, experimental):
+- **HY-MT1.5** (`hy-mt1.5-1.8b-q4`):
   **Tencent HY Community License**, which does not apply in the European
   Union, the United Kingdom or South Korea. Do not use it there.
-- **Qwen3-ASR** (`qwen3-asr-1.7b-q8` and `qwen3-asr-0.6b-q8`, experimental
-  voice models): **Apache-2.0**.
+- **Qwen3-ASR** (`qwen3-asr-1.7b-q8` and `qwen3-asr-0.6b-q8`, voice
+  models): **Apache-2.0**.
 - **llama.cpp** (`llama-server`, the program that runs HY-MT1.5 and
   Qwen3-ASR; the CPU build is bundled in both zips and the CUDA build is
   downloaded on demand): **MIT**. The notice ships in

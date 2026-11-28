@@ -1,70 +1,47 @@
-"""The first-run wizard's opt-in Qwen3-ASR voice model.
+"""The first-run wizard's Qwen3-ASR voice option.
 
 Split out of :mod:`vrcc.gui.firstrun` for the 500-line cap. Functions take the
 wizard, the way :mod:`vrcc.gui.firstrun_languages` does.
 
-Qwen3-ASR is experimental, so the recommender never picks it. The checkbox here
-only swaps the voice model of an otherwise unchanged plan, and only on a
-machine where the model can run: a card the pinned CUDA build supports, and
-enough memory left for it next to VRChat. The wizard offers no translation
-model of this family.
+The option swaps the voice model of an otherwise unchanged plan, and only on a
+machine where the model can run: a card the pinned CUDA build supports, the
+GPU device chosen, and enough memory left for it next to VRChat.
+:mod:`vrcc.gui.firstrun_recommend` pre-selects it where it can run.
 """
 
 from __future__ import annotations
 
-from vrcc.download import manager
-from vrcc.gui import model_fit, model_prompts
+from vrcc.gui import model_prompts
+from vrcc.gui.firstrun_option import BLOCKED, CPU, HIDDEN, OK, apply_state
 from vrcc.gui.model_labels import fmt_size
 from vrcc.i18n import tr
 from vrcc.stt.registry import WHISPER_MODELS
 from vrcc.translate import llm_release
 
-__all__ = ["add_option", "chosen", "server_mb", "set_live", "sync"]
+__all__ = ["add_option", "chosen", "server_mb", "set_live", "state", "sync"]
 
-# Largest first: the 1.7B is the one worth offering, the 0.6B only where the
-# card cannot hold it.
-_CANDIDATES = ("qwen3-asr-1.7b-q8", "qwen3-asr-0.6b-q8")
+_DEFAULT = "qwen3-asr-1.7b-q8"
 
 
 def server_mb() -> int:
     return round(llm_release.variant_bytes("cuda") / 1_000_000)
 
 
-def _card_usable(wizard) -> bool:
-    probe = getattr(wizard._dm, "_cuda_probe", None) or manager._cuda_eligible
-    return bool(probe())
-
-
-def _fit(wizard) -> tuple[str, str | None]:
-    """The model to offer and why it does not fit the card, if it does not."""
-    cfg = wizard._store.config.stt
-    first_warning = None
-    for model_id in _CANDIDATES:
-        warning = model_fit.vram_warning(
-            WHISPER_MODELS[model_id].size_mb, "auto", model_id,
-            cfg.device_index, cfg.compute_type,
-        )
-        if warning is None:
-            return model_id, None
-        first_warning = first_warning or warning
-    return _CANDIDATES[0], first_warning
-
-
-def add_option(wizard, root) -> None:
-    """Build the checkbox and its note. Both stay hidden on a machine that
-    cannot run the model at all."""
+def add_option(wizard, layout) -> None:
+    """Build the tick and its note into ``layout``. The model is the one the
+    card can hold, next to HY-MT where it holds both."""
     from PySide6.QtWidgets import QCheckBox, QLabel
 
-    wizard._qwen3_id, wizard._qwen3_fit = _fit(wizard)
-    wizard._qwen3_card = _card_usable(wizard)
+    wizard._qwen3_id = wizard._llama_rec.voice or _DEFAULT
+    wizard._qwen3_offered = wizard._llama_rec.voice is not None
     wizard._qwen3_ok = False
-    wizard._qwen3_check = QCheckBox(tr("Use Qwen3-ASR for voice recognition (experimental)"))
-    wizard._qwen3_check.toggled.connect(wizard._on_qwen3_toggled)
+    wizard._qwen3_check = QCheckBox(tr("Qwen3-ASR for voice recognition"))
+    wizard._qwen3_check.clicked.connect(wizard._on_qwen3_toggled)
     wizard._qwen3_note = QLabel()
     wizard._qwen3_note.setWordWrap(True)
     wizard._qwen3_note.setStyleSheet(f"color: {wizard._p['muted']};")
-    root.addWidget(wizard._qwen3_check)
-    root.addWidget(wizard._qwen3_note)
+    layout.addWidget(wizard._qwen3_check)
+    layout.addWidget(wizard._qwen3_note)
 
 
 def _unserved(wizard) -> bool:
@@ -82,33 +59,41 @@ def _unserved(wizard) -> bool:
 def _note(wizard) -> str:
     spec = WHISPER_MODELS[wizard._qwen3_id]
     return tr(
-        "Experimental, Apache-2.0. Needs an NVIDIA graphics card. "
-        "Downloads {size}, plus the llama.cpp server ({server}) unless VRCC "
-        "already has it.",
+        "Apache-2.0. Downloads {size}, plus a helper program ({server}) "
+        "unless VRCC already has it.",
         size=fmt_size(spec.size_mb), server=fmt_size(server_mb()),
     )
 
 
+def state(wizard) -> str:
+    """hidden: no card this build can use, or one without room for it (nothing
+    to say about a machine that cannot run it). cpu: runnable, but Run on is
+    CPU. blocked: runnable, but not for the languages ticked."""
+    if not wizard._qwen3_offered:
+        return HIDDEN
+    if wizard._cpu_chosen():
+        return CPU
+    if _unserved(wizard):
+        return BLOCKED
+    return OK
+
+
+def _reason(wizard) -> str | None:
+    if state(wizard) == BLOCKED:
+        return tr(WHISPER_MODELS[wizard._qwen3_id].language_note)
+    return None
+
+
 def sync(wizard) -> None:
-    """Show, enable and word the option for the current ticks. A tick that
-    stops being servable is cleared rather than left checked and disabled."""
-    check = wizard._qwen3_check
-    visible = wizard._qwen3_card
-    reason = None
-    if visible:
-        reason = wizard._qwen3_fit
-        if reason is None and _unserved(wizard):
-            reason = tr(WHISPER_MODELS[wizard._qwen3_id].language_note)
-    check.setVisible(visible)
-    wizard._qwen3_note.setVisible(visible)
-    wizard._qwen3_ok = visible and reason is None
-    check.setEnabled(wizard._qwen3_ok)
-    if reason is not None and check.isChecked():
-        check.blockSignals(True)
-        check.setChecked(False)
-        check.blockSignals(False)
-    wizard._qwen3_note.setText(reason if reason is not None else _note(wizard))
-    check.setToolTip(reason or "")
+    """Show, enable, tick and word the option for the current device and
+    ticks. The default is ticked while the option can run, until the user
+    unticks it."""
+    current = state(wizard)
+    wizard._qwen3_ok = current == OK
+    apply_state(
+        wizard._qwen3_check, wizard._qwen3_note, current, _note(wizard),
+        _reason(wizard), "qwen3" in wizard._declined,
+    )
 
 
 def chosen(wizard) -> str | None:
@@ -118,7 +103,7 @@ def chosen(wizard) -> str | None:
 
 
 def set_live(wizard, enabled: bool) -> None:
-    """Freeze the option while a download runs, and hand it back through
+    """Freeze the option while a download runs; handing it back goes through
     :func:`sync` so a failed download does not enable an unusable box."""
     if enabled:
         sync(wizard)

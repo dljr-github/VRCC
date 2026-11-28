@@ -92,6 +92,7 @@ def build_engine_stack(
             cfg.stt, paths.models_dir / "whisper" / cfg.stt.model, bus,
             models_dir=paths.models_dir,
             server_path=cfg.translate.llm_server_path,
+            guarded=True,
         )
 
     if mt_engine is _UNSET:
@@ -103,7 +104,9 @@ def build_engine_stack(
                 cfg.translate.model,
             )
         if spec is not None:
-            mt_engine = create_mt_engine(spec, paths.models_dir, cfg.translate, bus)
+            mt_engine = create_mt_engine(
+                spec, paths.models_dir, cfg.translate, bus, guarded=True
+            )
         else:
             mt_engine = None
 

@@ -4,6 +4,7 @@ manager's use of it, and the Settings row. No network, no model."""
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 import os
 import shutil
 import subprocess
@@ -319,9 +320,15 @@ def test_ensure_mt_fetches_model_then_the_right_server(tmp_path, monkeypatch, cu
     monkeypatch.setenv("PATH", "")
     calls = []
 
+    spec = replace(
+        SPEC, gguf_size=1, gguf_sha256=hashlib.sha256(b"x").hexdigest()
+    )
+
     def fake_snapshot(**kw):
         calls.append("gguf")
-        put_gguf(tmp_path)
+        out = Path(kw["local_dir"])
+        out.mkdir(parents=True)
+        (out / SPEC.gguf_file).write_bytes(b"x")
 
     def fake_install(v, models_dir, progress):
         calls.append(v)
@@ -331,10 +338,10 @@ def test_ensure_mt_fetches_model_then_the_right_server(tmp_path, monkeypatch, cu
     monkeypatch.setattr(mod, "snapshot_download", fake_snapshot)
     monkeypatch.setattr(mod.llm_release, "install", fake_install)
     dm = manager(tmp_path, cuda=cuda)
-    dm.ensure_mt(SPEC)
+    dm.ensure_mt(spec)
     assert calls == ["gguf", variant]
-    assert dm.is_mt_downloaded(SPEC)
-    dm.ensure_mt(SPEC)
+    assert dm.is_mt_downloaded(spec)
+    dm.ensure_mt(spec)
     assert calls == ["gguf", variant]
 
 
@@ -401,7 +408,7 @@ def test_settings_row_follows_the_model_and_reports_what_it_found(tmp_path, monk
         assert any(str(exe) in t for t in status)
         edit.setText(str(tmp_path / "nope.exe"))
         QTest.qWait(300)
-        assert any("Not found" in l.text() for l in row.findChildren(QLabel))
+        assert any("No file at that path" in l.text() for l in row.findChildren(QLabel))
     finally:
         dlg.close()
         dlg.deleteLater()

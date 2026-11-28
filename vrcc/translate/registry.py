@@ -25,7 +25,12 @@ class MtModelSpec:
     spm_file: str            # tokenizer file that must exist inside the repo
     prefix_side: str         # "target" (nllb/m2m100) | "source" (madlad)
     gguf_file: str = ""      # llm family: the one file llama-server loads
-    experimental: bool = False  # selectable, never recommended or auto-fetched
+    experimental: bool = False  # kept out of the CPU/proven ranking and auto-fetch; the wizard offers it on its own rule
+    # llm family: the Hugging Face commit the GGUF is pinned to, and the exact
+    # size and SHA-256 it must have (the repo's LFS metadata at that commit).
+    revision: str = ""
+    gguf_size: int = 0
+    gguf_sha256: str = ""
 
     @property
     def uses_llama_server(self) -> bool:
@@ -98,6 +103,9 @@ MT_MODELS: dict[str, MtModelSpec] = {
             "",
             "target",
             gguf_file="HY-MT1.5-1.8B-Q4_K_M.gguf",
+            revision="265b2e615a7dc9b06c435dc878829ad99a512ba2",
+            gguf_size=1133080512,
+            gguf_sha256="4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7",
             experimental=True,
         ),
     )

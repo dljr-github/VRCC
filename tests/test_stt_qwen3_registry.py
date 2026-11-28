@@ -218,9 +218,9 @@ def test_deleting_the_model_keeps_the_shared_server(
 
 def test_labels_name_the_licence_and_the_status():
     name = model_labels.whisper_display_name(IDS[0])
-    assert name == "Qwen3-ASR 1.7B (experimental, Apache-2.0)"
+    assert name == "Qwen3-ASR 1.7B (Apache-2.0)"
     blurb = model_labels.model_blurb("whisper", IDS[0])
-    assert blurb.startswith("Experimental") and "GB" in blurb
+    assert blurb.startswith("Recommended") and "GB" in blurb
     assert "Chinese, Japanese, Korean and English only" in blurb
 
 

@@ -89,6 +89,29 @@ def test_a_failed_gpu_start_falls_back_to_the_cpu_once(models, monkeypatch):
         h.engine.unload()
 
 
+def test_a_failed_gpu_start_with_a_backup_does_not_retry_on_the_cpu(
+    models, monkeypatch
+):
+    monkeypatch.setattr(qwen3_llama, "resolved_device", lambda *a, **k: "cuda")
+    (models[0] / "ggml-cuda.dll").write_bytes(b"")
+    h = Harness(models, lambda b: reply("language English<asr_text>x"))
+    real = h.fake.launch
+    starts = []
+
+    def dies(cmd, log):
+        starts.append(cmd)
+        proc = real(cmd, log)
+        proc.terminate()
+        return proc
+
+    h.engine._launcher = dies
+    h.engine.fail_fast = True
+    with pytest.raises(RuntimeError):
+        h.engine.load()
+    assert len(starts) == 1
+    assert h.states == ["loading", "failed"]
+
+
 def test_missing_binary_publishes_failed_and_raises(models, monkeypatch):
     monkeypatch.setenv("PATH", "")
     root, folder, _ = models

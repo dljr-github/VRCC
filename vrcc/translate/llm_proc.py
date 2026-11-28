@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import functools
+import http.client
 import json
 import logging
 import os
@@ -30,6 +31,16 @@ logger = logging.getLogger("vrcc.translate.llm_proc")
 
 _SERVER_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
 _job_handle = None
+# A GPU start that has not answered /health by now is stuck, not loading: the
+# weights are on local disk, and the kernel compile happens on the first
+# request. The CPU retry then gets the engine's full timeout.
+_GPU_HEALTH_TIMEOUT_S = 60.0
+# The whole start, every server candidate included, when a backup engine is
+# ready to take over. A warm load takes 1.2 to 1.8 s (benchmarks/QWEN3_ASR.md);
+# a cold read of the 2.2 GB Qwen3-ASR file from a hard disk at 80 MB/s takes
+# about 28 s. 45 s covers that and returns control long before the 3 minutes a
+# broken GPU start plus its CPU retry can hold the app.
+_GUARDED_START_BOUND_S = 45.0
 
 
 def bundled_dir() -> Path | None:
@@ -188,8 +199,9 @@ def start(cmd: list[str], log) -> subprocess.Popen:
     if sys.platform == "win32":
         try:
             _assign_to_job(proc)
-        except OSError:
-            pass  # atexit still reaps on a clean exit
+        except OSError as exc:
+            # atexit still reaps on a clean exit; only a hard kill leaks it.
+            logger.warning("llama-server is not tied to this app's lifetime: %s", exc)
     return proc
 
 
@@ -197,6 +209,22 @@ def start(cmd: list[str], log) -> subprocess.Popen:
 # opener would route these calls through HTTP_PROXY or the Windows system
 # proxy, and every health poll would fail until the load timed out.
 _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def is_timeout(exc: BaseException) -> bool:
+    """Whether ``exc`` is a request that ran out of time, which a busy server
+    also produces."""
+    if isinstance(exc, urllib.error.URLError):
+        exc = exc.reason
+    return isinstance(exc, (TimeoutError, socket.timeout))
+
+
+def is_server_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` from a request means the server is gone or stuck, as
+    opposed to the server refusing one bad request (a 4xx)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500
+    return isinstance(exc, (OSError, TimeoutError, http.client.HTTPException))
 
 
 def post_json(url: str, body: dict, timeout: float) -> dict:
@@ -311,12 +339,18 @@ def _start_once(
     return Running(proc, base_url, "llama.cpp gpu" if gpu else "llama.cpp cpu")
 
 
-def _start_server(server: Path, model: Path, want_gpu: bool, bus, channel: str, **kwargs):
+def _start_server(
+    server: Path, model: Path, want_gpu: bool, bus, channel: str,
+    cpu_retry: bool = True, **kwargs,
+):
     gpu = want_gpu and gpu_capable(server)
+    first = dict(kwargs)
+    if gpu:
+        first["health_timeout"] = min(first["health_timeout"], _GPU_HEALTH_TIMEOUT_S)
     try:
-        return _start_once(server, model, gpu, **kwargs)
+        return _start_once(server, model, gpu, **first)
     except RuntimeError as exc:
-        if not gpu:
+        if not gpu or not cpu_retry:
             raise
         bus.publish(EngineStateChanged(channel, "fallback_cpu", str(exc)))
         return _start_once(server, model, False, **kwargs)
@@ -326,23 +360,30 @@ def start_best(
     servers: list[Path], model: Path, want_gpu: bool, *, bus, channel: str,
     ctx_size: int, build_cmd: Callable[[bool], list[str]], launcher=start,
     probe: Callable[[str], None] | None = None, health_timeout: float = 300.0,
-    device_index: int = 0,
+    device_index: int = 0, fail_fast: bool = False,
 ) -> Running:
     """Start the first of ``servers`` that comes up healthy.
 
     A GPU-capable build is tried on the GPU first and retried once on the CPU,
     publishing ``fallback_cpu`` on ``channel``. A CUDA build runs on card
-    ``device_index``. ``build_cmd(gpu)`` supplies the engine-specific flags and
+    ``device_index``. With ``fail_fast`` a backup engine is waiting, so there
+    is no CPU retry and the whole start gets ``_GUARDED_START_BOUND_S``. ``build_cmd(gpu)`` supplies the engine-specific flags and
     ``probe(base_url)`` runs once the server is healthy. Raises the last
     server's ``RuntimeError``.
     """
-    failure = None
+    failure = RuntimeError("llama-server did not become ready in time")
+    deadline = time.monotonic() + _GUARDED_START_BOUND_S
     for server in servers:
+        timeout = health_timeout
+        if fail_fast:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                break
         try:
             return _start_server(
-                server, model, want_gpu, bus, channel, ctx_size=ctx_size,
-                build_cmd=build_cmd, launcher=launcher, probe=probe,
-                health_timeout=health_timeout, device_index=device_index,
+                server, model, want_gpu, bus, channel, cpu_retry=not fail_fast,
+                ctx_size=ctx_size, build_cmd=build_cmd, launcher=launcher,
+                probe=probe, health_timeout=timeout, device_index=device_index,
             )
         except RuntimeError as exc:
             failure = exc

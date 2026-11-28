@@ -176,8 +176,8 @@ VRCC 启动时会看看有没有更新的版本，找到了就弹出一条提示
 - **MADLAD-400**（`madlad400-3b`）：**Apache-2.0**。
 - whisper 模型：**MIT**（OpenAI 权重，SYSTRAN CT2 转换版）。
 - **Parakeet**（`parakeet-tdt-0.6b-v3`）：**CC-BY-4.0**（NVIDIA 权重，istupakov 的 ONNX 导出版）。
-- **HY-MT1.5**（`hy-mt1.5-1.8b-q4`，实验性）：**Tencent HY Community License**，该许可证在欧盟、英国和韩国不适用。请不要在这些地区使用。
-- **Qwen3-ASR**（`qwen3-asr-1.7b-q8` 和 `qwen3-asr-0.6b-q8`，实验性语音模型）：**Apache-2.0**。
+- **HY-MT1.5**（`hy-mt1.5-1.8b-q4`）：**Tencent HY Community License**，该许可证在欧盟、英国和韩国不适用。请不要在这些地区使用。
+- **Qwen3-ASR**（`qwen3-asr-1.7b-q8` 和 `qwen3-asr-0.6b-q8`，语音模型）：**Apache-2.0**。
 - **llama.cpp**（`llama-server`，运行 HY-MT1.5 和 Qwen3-ASR 的程序；CPU 版随两个 zip 附带，CUDA 版在需要时下载）：**MIT**。许可声明随程序提供，位于 `_internal/llama-server/LICENSE-llama.cpp`。
 - **GTCRN**（*降低背景噪音*用的降噪模型，随程序附带，不用下载）：**MIT**（Xiaobin Rong，<https://github.com/Xiaobin-Rong/gtcrn>）。
 

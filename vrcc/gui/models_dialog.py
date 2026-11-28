@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from vrcc.core import calibrate, recommend
 from vrcc.gui.bridge import BusBridge
 from vrcc.i18n import tr
-from vrcc.gui import firstrun_languages, model_fit
+from vrcc.gui import download_phases, firstrun_languages, model_fit, models_delete
 from vrcc.gui.model_row import ModelRow
 from vrcc.gui.model_labels import fmt_size, mt_display_name, whisper_display_name, model_blurb
 from vrcc.gui.style import PALETTE, resolve_theme
@@ -55,10 +55,16 @@ class ModelsDialog(QDialog):
     _op_finished = Signal(str, bool, str)  # model_id, success, error
 
     def __init__(
-        self, download_manager, bridge: BusBridge, config_store=None, parent=None
+        self, download_manager, bridge: BusBridge, config_store=None, parent=None,
+        release_engines=None,
     ) -> None:
         super().__init__(parent)
         self._dm = download_manager
+        # Called with the model kind before an active llama.cpp model is
+        # deleted. It must stop the engine holding the model file open, since
+        # Windows refuses to remove a file a running llama-server has mapped.
+        self._release_engines = release_engines
+        self._phases: download_phases.PhaseTracker | None = None
         self._bridge = bridge
         # Read for the active model behind the "In use" pill; selecting which
         # model to use still lives in Settings. Written by the language picker
@@ -360,16 +366,13 @@ class ModelsDialog(QDialog):
         if row is None:
             self._status.setVisible(False)
         else:
-            self._status.setText(
-                tr(
-                    "Downloading {name}. A big model can take several minutes. "
-                    "A download cannot be stopped once it starts, so Close and "
-                    "the other buttons wait until this one finishes.",
-                    name=row.display_name,
-                )
-            )
+            self._status.setText(self._download_status(row))
             self._status.setVisible(True)
         self._close_btn.setEnabled(row is None)
+
+    def _download_status(self, row: ModelRow) -> str:
+        phase = self._phases.phase if self._phases is not None else None
+        return download_phases.status_text(row.display_name, phase)
 
     # -- download ------------------------------------------------------------
 
@@ -396,6 +399,13 @@ class ModelsDialog(QDialog):
 
     def _start_download(self, row: ModelRow) -> None:
         self._downloading_id = row.model_id
+        self._phases = (
+            download_phases.PhaseTracker(
+                download_phases.initial_phase(self._dm, row.kind, row.spec)
+            )
+            if row.spec.uses_llama_server
+            else None
+        )
         # Only faster-whisper downloads lack byte progress; MT and onnx-asr
         # snapshots publish real percentages.
         row.begin_progress(
@@ -430,10 +440,15 @@ class ModelsDialog(QDialog):
             row.set_progress_value(100)
             return
         if event.total > 0:
+            if self._phases is not None and self._phases.feed(
+                event.downloaded, event.total
+            ):
+                self._render_status(self._downloading_id)
             row.set_progress_value(int(100 * event.downloaded / event.total))
 
     def _on_op_finished(self, model_id: str, success: bool, error: str) -> None:
         self._downloading_id = None
+        self._phases = None
         row = self._row_by_id.get(model_id)
         if row is not None:
             row.reset_progress()
@@ -451,29 +466,9 @@ class ModelsDialog(QDialog):
     def _delete(self, row: ModelRow) -> None:
         if self._downloading_id is not None or not self._is_downloaded(row):
             return
-        warning = ""
-        if self._is_active(row):
-            warning = "\n\n" + tr(
-                "This is the model VRCC is currently using. Captions "
-                "stop until you choose another in Settings."
-            )
-        body = tr("Delete the downloaded files for {name}?", name=row.display_name) + warning
-        reply = QMessageBox.question(
-            self, tr("Delete model"), body,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        models_delete.confirm_and_delete(
+            self, self._dm, row, self._is_active(row), self._release_engines
         )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self._dm.delete(row.kind, row.model_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("delete failed for %s", row.model_id)
-            QMessageBox.warning(
-                self,
-                tr("Delete failed"),
-                tr("Could not delete {name}:\n\n{error}", name=row.display_name, error=exc),
-            )
         self._render_all()
 
     # -- lifecycle guards ----------------------------------------------------

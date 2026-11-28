@@ -3,6 +3,10 @@ manager, the recommender and the Models-window labels."""
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from vrcc.core import recommend
@@ -77,24 +81,45 @@ def test_ensure_mt_fetches_only_the_gguf(tmp_path, monkeypatch, make_dm):
 
     def fake_snapshot(**kw):
         calls.append(kw)
-        target = tmp_path / "mt" / SPEC.id
+        target = Path(kw["local_dir"])
         target.mkdir(parents=True)
         (target / SPEC.gguf_file).write_bytes(b"x")
 
     monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
     monkeypatch.setattr(manager.llm_release, "install", lambda *a: None)
     dm = make_dm()
-    dm.ensure_mt(SPEC)
-    assert calls[0]["allow_patterns"] == [SPEC.gguf_file]
-    assert calls[0]["repo_id"] == SPEC.repo
-    dm.ensure_mt(SPEC)
+    spec = replace(SPEC, gguf_size=1, gguf_sha256=hashlib.sha256(b"x").hexdigest())
+    dm.ensure_mt(spec)
+    assert calls[0]["allow_patterns"] == [spec.gguf_file]
+    assert calls[0]["repo_id"] == spec.repo
+    assert Path(calls[0]["local_dir"]).name.endswith(".partial")
+    assert not Path(calls[0]["local_dir"]).exists()
+    dm.ensure_mt(spec)
     assert len(calls) == 1
+
+
+def test_a_gguf_that_fails_its_hash_is_not_installed(tmp_path, monkeypatch, make_dm):
+    from vrcc.download import manager
+
+    def fake_snapshot(**kw):
+        target = Path(kw["local_dir"])
+        target.mkdir(parents=True)
+        (target / SPEC.gguf_file).write_bytes(b"x")
+
+    monkeypatch.setattr(manager, "snapshot_download", fake_snapshot)
+    monkeypatch.setattr(manager.llm_release, "install", lambda *a: None)
+    dm = make_dm()
+    spec = replace(SPEC, gguf_size=1, gguf_sha256="0" * 64)
+    with pytest.raises(RuntimeError, match="integrity"):
+        dm.ensure_mt(spec)
+    assert not dm.is_mt_downloaded(spec)
+    assert not (dm.mt_model_dir(spec) / spec.gguf_file).exists()
 
 
 def test_labels_name_the_licence_gap_and_the_prompt_gates_the_download():
     assert model_labels.mt_display_name(SPEC.id) == "HY-MT1.5 1.8B"
     blurb = model_labels.model_blurb("mt", SPEC.id)
-    assert "Experimental" in blurb and "South Korea" in blurb
+    assert "Recommended" in blurb and "South Korea" in blurb
     assert "South Korea" in model_fit.license_prompt(SPEC)
     assert model_fit.license_prompt(MT_MODELS["nllb-600M-int8"]) == ""
 

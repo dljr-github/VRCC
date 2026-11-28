@@ -153,6 +153,27 @@ def test_translate_sends_one_concurrent_greedy_request_per_target(models):
     assert "--parallel" in fake.cmd and fake.cmd[fake.cmd.index("--parallel") + 1] == "3"
 
 
+def test_a_failed_gpu_start_with_a_backup_does_not_retry_on_the_cpu(
+    models, monkeypatch
+):
+    monkeypatch.setattr(llm_engine, "resolved_device", lambda *a, **k: "cuda")
+    fake = FakeServer()
+    starts = []
+
+    def dies(cmd, log):
+        starts.append(cmd)
+        proc = fake.launch(cmd, log)
+        proc.terminate()
+        return proc
+
+    eng = make(models, fake, device="cuda")
+    eng._launcher = dies
+    eng.fail_fast = True
+    with pytest.raises(RuntimeError):
+        eng.load()
+    assert len(starts) == 1
+
+
 def test_translate_drops_source_unsupported_and_duplicate_targets(models):
     fake = FakeServer()
     eng = make(models, fake)

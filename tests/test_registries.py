@@ -10,6 +10,7 @@ import pytest
 
 from vrcc.core.bus import EventBus
 from vrcc.core.events import DownloadProgress
+from vrcc.download import fetch_util
 from vrcc.download.manager import DownloadManager
 from vrcc.translate.registry import MT_MODELS
 
@@ -176,7 +177,7 @@ def test_ensure_mt_calls_snapshot_and_publishes_progress(
 
     assert result == manager.mt_model_dir(spec)
     assert calls["repo_id"] == spec.repo
-    assert Path(calls["local_dir"]) == manager.mt_model_dir(spec)
+    assert Path(calls["local_dir"]) == fetch_util.stage_dir(manager.mt_model_dir(spec))
 
     progress = [e for e in events if not e.done]
     # only byte-derived events: the file-count bar (updates of 1, total 2)
@@ -333,7 +334,7 @@ def test_ensure_whisper_calls_download_and_publishes_done(
 
     assert result == manager.whisper_model_dir("tiny")
     assert calls["model_id"] == "tiny"
-    assert Path(calls["output_dir"]) == manager.whisper_model_dir("tiny")
+    assert Path(calls["output_dir"]) == fetch_util.stage_dir(manager.whisper_model_dir("tiny"))
 
     done_events = [e for e in events if e.done]
     assert len(done_events) == 1
@@ -432,7 +433,9 @@ def test_ensure_parakeet_snapshots_repo_with_needed_files_only(
 
     assert result == manager.whisper_model_dir(_PARAKEET_ID)
     assert calls["repo_id"] == "istupakov/parakeet-tdt-0.6b-v3-onnx"
-    assert Path(calls["local_dir"]) == manager.whisper_model_dir(_PARAKEET_ID)
+    assert Path(calls["local_dir"]) == fetch_util.stage_dir(
+        manager.whisper_model_dir(_PARAKEET_ID)
+    )
     assert set(calls["allow_patterns"]) == set(_PARAKEET_FILES)
     assert manager.is_whisper_downloaded(_PARAKEET_ID) is True
     done_events = [e for e in events if e.done]

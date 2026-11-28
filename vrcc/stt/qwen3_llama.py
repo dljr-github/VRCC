@@ -40,8 +40,9 @@ from vrcc.translate import llm_proc
 logger = logging.getLogger("vrcc.stt.qwen3_llama")
 
 _CONTEXT = 4096
-_HEALTH_TIMEOUT_S = 300.0
-_REQUEST_TIMEOUT_S = 60.0
+_HEALTH_TIMEOUT_S = 120.0
+# A caption waits on this call, so a stuck server must not hold it for long.
+_REQUEST_TIMEOUT_S = 15.0
 # The first audio request after a fresh install compiles CUDA kernels.
 _WARM_UP_TIMEOUT_S = 300.0
 
@@ -86,6 +87,7 @@ class Qwen3LlamaEngine:
         self._base_url: str | None = None
         self._device: str | None = None
         self._marker = ""
+        self.fail_fast = False
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -114,7 +116,7 @@ class Qwen3LlamaEngine:
                 build_cmd=lambda use_gpu: self._extra_args(mmproj, use_gpu),
                 launcher=self._launcher, probe=self._fetch_marker,
                 health_timeout=_HEALTH_TIMEOUT_S,
-                device_index=self._cfg.device_index,
+                device_index=self._cfg.device_index, fail_fast=self.fail_fast,
             )
             self._device = running.device
             self._proc = running.proc
@@ -171,6 +173,10 @@ class Qwen3LlamaEngine:
         self._stop_process()
         self._base_url = None
         self._device = None
+
+    def server_running(self) -> bool:
+        """Whether the server child is still alive."""
+        return self._proc is not None and self._proc.poll() is None
 
     def _stop_process(self) -> None:
         if self._proc is not None:

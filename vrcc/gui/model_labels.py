@@ -40,8 +40,8 @@ _WHISPER_LABEL_MARKERS = (
     tr_noop("Distil-Small (English)"),
     tr_noop("Parakeet v3 (European languages)"),
     tr_noop("SenseVoice (Chinese/Japanese/Korean/English)"),
-    tr_noop("Qwen3-ASR 1.7B (experimental, Apache-2.0)"),
-    tr_noop("Qwen3-ASR 0.6B (experimental, Apache-2.0)"),
+    tr_noop("Qwen3-ASR 1.7B (Apache-2.0)"),
+    tr_noop("Qwen3-ASR 0.6B (Apache-2.0)"),
 )
 
 # Same deal for WhisperSpec.language_note: the registry holds the English
@@ -88,8 +88,8 @@ _WHISPER_LEAD_INS: dict[str, str] = {
     "distil-small.en": tr_noop("Fast, small download"),
     "parakeet-tdt-0.6b-v3": tr_noop("Very accurate and fast"),
     "sense-voice-small": tr_noop("Fast and accurate, small download"),
-    "qwen3-asr-1.7b-q8": tr_noop("Experimental"),
-    "qwen3-asr-0.6b-q8": tr_noop("Experimental"),
+    "qwen3-asr-1.7b-q8": tr_noop("Recommended with an NVIDIA card"),
+    "qwen3-asr-0.6b-q8": tr_noop("Recommended with an NVIDIA card"),
 }
 
 # The M2M entries read as they do because they are measured, not because they
@@ -104,7 +104,7 @@ _MT_LEAD_INS: dict[str, str] = {
     "m2m100-418M-int8": tr_noop("Balanced"),
     "m2m100-1.2B-int8": tr_noop("Higher quality"),
     "madlad400-3b": tr_noop("Best quality (large)"),
-    "hy-mt1.5-1.8b-q4": tr_noop("Experimental"),
+    "hy-mt1.5-1.8b-q4": tr_noop("Recommended with an NVIDIA card"),
 }
 
 

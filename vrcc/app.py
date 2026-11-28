@@ -290,18 +290,16 @@ def run(
             return None, None
         if kind == "stt":
             model_dir = paths.models_dir / "whisper" / target_id
-            return (
-                create_stt_engine(
-                    cfg.stt, model_dir, bus, model_id=target_id,
-                    models_dir=paths.models_dir,
-                    server_path=cfg.translate.llm_server_path,
-                ),
-                target_id,
+            engine = create_stt_engine(
+                cfg.stt, model_dir, bus, model_id=target_id,
+                models_dir=paths.models_dir, guarded=True,
+                server_path=cfg.translate.llm_server_path,
             )
+            return engine, target_id
         spec = MT_MODELS.get(target_id)
         if spec is None:
             return None, None
-        return create_mt_engine(spec, paths.models_dir, cfg.translate, bus), spec.id
+        return create_mt_engine(spec, paths.models_dir, cfg.translate, bus, guarded=True), spec.id
 
     def _load_engine(engine) -> None:
         if engine is not None:
@@ -346,6 +344,7 @@ def run(
         marshal=gui_marshal.run.emit,
         bus=bus,
         loaded=dict(startup_ids),
+        loader_alive=lambda: loader.is_alive(),
     )
 
     # Swap requests that arrive while the startup EngineLoader still owns the
@@ -396,7 +395,8 @@ def run(
             window.reload_from_config()
 
     def open_models() -> None:
-        dlg = ModelsDialog(dm, bridge, config_store=store, parent=window)
+        dlg = ModelsDialog(dm, bridge, config_store=store, parent=window,
+                           release_engines=reloader.release)
         dlg.exec()
         dlg.deleteLater()
         # The Models window edits the spoken languages, and through them

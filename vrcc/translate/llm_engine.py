@@ -37,8 +37,11 @@ logger = logging.getLogger("vrcc.translate.llm_engine")
 
 _PARALLEL = 3
 _CTX_PER_SLOT = 1024
-_HEALTH_TIMEOUT_S = 300.0
-_REQUEST_TIMEOUT_S = 60.0
+_HEALTH_TIMEOUT_S = 120.0
+# A caption waits on this call, so a stuck server must not hold it for long.
+_REQUEST_TIMEOUT_S = 10.0
+# The first request after a fresh install compiles CUDA kernels.
+_WARM_UP_TIMEOUT_S = 300.0
 
 
 class LlmTranslateEngine:
@@ -66,6 +69,8 @@ class LlmTranslateEngine:
         self._pool: ThreadPoolExecutor | None = None
         self._base_url: str | None = None
         self._device: str | None = None
+        self._timeout = _REQUEST_TIMEOUT_S
+        self.fail_fast = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -97,7 +102,7 @@ class LlmTranslateEngine:
                 ctx_size=_CTX_PER_SLOT * _PARALLEL,
                 build_cmd=lambda _gpu: ["--parallel", str(_PARALLEL)],
                 launcher=self._launcher, health_timeout=_HEALTH_TIMEOUT_S,
-                device_index=self._cfg.device_index,
+                device_index=self._cfg.device_index, fail_fast=self.fail_fast,
             )
             self._device = running.device
             self._proc = running.proc
@@ -118,7 +123,12 @@ class LlmTranslateEngine:
                  if t is not None and t != source and supports(t)),
                 get("Japanese"),
             )
-            if not self.translate("hello", source, [target]):
+            self._timeout = _WARM_UP_TIMEOUT_S
+            try:
+                produced = self.translate("hello", source, [target])
+            finally:
+                self._timeout = _REQUEST_TIMEOUT_S
+            if not produced:
                 raise RuntimeError(
                     "MT warm-up produced no output; the engine cannot be verified"
                 )
@@ -137,6 +147,10 @@ class LlmTranslateEngine:
         self._base_url = None
         self._device = None
 
+    def server_running(self) -> bool:
+        """Whether the server child is still alive."""
+        return self._proc is not None and self._proc.poll() is None
+
     def _stop_process(self) -> None:
         if self._proc is not None:
             llm_proc.stop(self._proc)
@@ -153,7 +167,7 @@ class LlmTranslateEngine:
             **SAMPLING,
         }
         reply = llm_proc.post_json(
-            f"{self._base_url}/v1/chat/completions", body, _REQUEST_TIMEOUT_S
+            f"{self._base_url}/v1/chat/completions", body, self._timeout
         )
         content = reply["choices"][0]["message"].get("content") or ""
         return collapse_runaway(content.strip())

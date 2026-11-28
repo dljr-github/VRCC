@@ -5,10 +5,13 @@ the user speaks (:mod:`vrcc.gui.firstrun_languages`) and who reads the
 translation, proposes the recommend-tier STT+MT preset for that answer
 (:mod:`vrcc.gui.firstrun_plan`), then downloads both models on a background
 thread (:mod:`vrcc.gui.firstrun_download`) or takes what is already on disk
-(:mod:`vrcc.gui.firstrun_manual`). DownloadManager is injected so tests drive
-the flow without a network.
+(:mod:`vrcc.gui.firstrun_manual`). On a machine with an NVIDIA card that can
+hold them, Qwen3-ASR and HY-MT1.5 are pre-selected as one "Recommended for
+your PC" tick (:mod:`vrcc.gui.firstrun_recommend`). The body scrolls over a
+pinned button row (:mod:`vrcc.gui.firstrun_layout`). DownloadManager is
+injected so tests drive the flow without a network.
 
-This module is the widgets and the wiring between them; the four modules above
+This module is the widgets and the wiring between them; the modules above
 hold the logic, for the 500-line cap.
 """
 
@@ -25,7 +28,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
-    QVBoxLayout,
 )
 
 from vrcc.core import calibrate, hardware, recommend
@@ -33,10 +35,12 @@ from vrcc.core.config import ConfigStore
 from vrcc.core.languages import LANGUAGES
 from vrcc.gui import (
     firstrun_download,
+    firstrun_hymt,
     firstrun_languages,
+    firstrun_layout,
     firstrun_manual,
     firstrun_plan,
-    firstrun_qwen3,
+    firstrun_recommend,
     mt_prompts,
 )
 from vrcc.gui.bridge import BusBridge
@@ -82,6 +86,7 @@ class FirstRunWizard(QDialog):
         self._dm = download_manager
         self._bridge = bridge
         self._downloading = False
+        self._cancel_requested = False
 
         index = self._store.config.stt.device_index
         self.tier = recommend.detect_tier(index)
@@ -105,10 +110,8 @@ class FirstRunWizard(QDialog):
 
         self.setWindowTitle(tr("Welcome to VRCC"))
         self.setModal(True)
-        # Tall enough for the device row, the explainer and the translation
-        # tick above the plan summary.
-        self.resize(560, 600)
         self._build_ui()
+        firstrun_layout.fit_to(self, self._available_rect())
         # Config mirrors the visible default from the start, so the Models
         # dialog's tier badge never disagrees with the Run-on control.
         self._apply_device_choice()
@@ -130,6 +133,7 @@ class FirstRunWizard(QDialog):
     def _section_label(self, text: str) -> QLabel:
         # ~1.15em over the 14px body, with top spacing so section heads read as a step.
         label = QLabel(text)
+        label.setWordWrap(True)
         label.setStyleSheet(
             f"font-size: {round(16 * self._scale)}px; font-weight: 700; "
             f"margin-top: 10px; color: {self._p['text']};"
@@ -137,8 +141,7 @@ class FirstRunWizard(QDialog):
         return label
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setSpacing(14)
+        root = firstrun_layout.shell(self)
 
         self._headline = QLabel(tr("Welcome to VRCC. Let's get you captioning."))
         self._headline.setStyleSheet(  # ~1.4em headline, bold
@@ -162,6 +165,7 @@ class FirstRunWizard(QDialog):
         root.addWidget(self._section_label(tr("Pick your languages")))
 
         speak_label = QLabel(tr("You speak (tick every language you use)"))
+        speak_label.setWordWrap(True)
         speak_label.setStyleSheet(f"color: {self._p['muted']};")
         root.addWidget(speak_label)
 
@@ -169,6 +173,7 @@ class FirstRunWizard(QDialog):
         root.addWidget(self._spoken_list)
 
         speak_hint = QLabel(tr("Pick at least one language you speak to continue."))
+        speak_hint.setWordWrap(True)
         speak_hint.setStyleSheet(f"color: {self._p['muted']};")
         root.addWidget(speak_hint)
 
@@ -236,7 +241,7 @@ class FirstRunWizard(QDialog):
         device_row.addStretch(1)
         root.addLayout(device_row)
 
-        firstrun_qwen3.add_option(self, root)
+        firstrun_recommend.add_section(self, root)
 
         self._summary_label = QLabel()
         self._summary_label.setWordWrap(True)
@@ -252,21 +257,22 @@ class FirstRunWizard(QDialog):
         self._license_note.setStyleSheet(f"color: {self._p['muted']};")
         root.addWidget(self._license_note)
 
-        # Both bars start hidden -- shown only once their download starts (in
-        # _on_download_and_start), so the wizard never shows two empty bars up front.
+        root.addStretch(1)
+
+        # Both bars start hidden, shown only once their download starts (in
+        # _on_download_and_start). They sit in the pinned footer so a scrolled
+        # body never hides them.
         self._whisper_bar = QProgressBar()
         self._whisper_bar.setRange(0, 100)
         self._whisper_bar.setFormat(tr("Speech model: %p%"))
         self._whisper_bar.setVisible(False)
-        root.addWidget(self._whisper_bar)
+        self._footer.addWidget(self._whisper_bar)
 
         self._mt_bar = QProgressBar()
         self._mt_bar.setRange(0, 100)
         self._mt_bar.setFormat(tr("Translation model: %p%"))
         self._mt_bar.setVisible(False)
-        root.addWidget(self._mt_bar)
-
-        root.addStretch(1)
+        self._footer.addWidget(self._mt_bar)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
@@ -275,16 +281,20 @@ class FirstRunWizard(QDialog):
         self._download_btn.setProperty("buttonRole", "primary")
         self._download_btn.clicked.connect(self._on_download_and_start)
         buttons.addWidget(self._download_btn)
-
-        self._manual_btn = QPushButton(tr("Choose existing models…"))
-        self._manual_btn.clicked.connect(self._on_choose_manually)
-        buttons.addWidget(self._manual_btn)
-
         buttons.addStretch(1)
         self._cancel_btn = QPushButton(tr("Cancel"))
         self._cancel_btn.clicked.connect(self.reject)
         buttons.addWidget(self._cancel_btn)
-        root.addLayout(buttons)
+        self._footer.addLayout(buttons)
+
+        # Its own row: three buttons side by side need more width than a
+        # 1366x768 screen at 150% scaling offers.
+        manual = QHBoxLayout()
+        self._manual_btn = QPushButton(tr("Choose existing models…"))
+        self._manual_btn.clicked.connect(self._on_choose_manually)
+        manual.addWidget(self._manual_btn)
+        manual.addStretch(1)
+        self._footer.addLayout(manual)
         self._sync_translation_widgets()
         self._refresh_plan()
 
@@ -316,16 +326,20 @@ class FirstRunWizard(QDialog):
         # the plan rather than hardcoded: a preset that ever collapses a pair
         # again must not be offerable here.
         mt_prompts.grey_collapsed_targets(self._target_combo, self.recommended_mt)
-        firstrun_qwen3.sync(self)
+        firstrun_recommend.sync(self)
         self._retarget_off_source()
         self._summary_label.setText("\n".join(firstrun_plan.summary_lines(self)))
-        note = (
-            mt_license_note(self.recommended_mt)
-            if self._translation_enabled() else ""
-        )
+        note = self._license_text()
         self._license_note.setText(note)
         self._license_note.setVisible(bool(note))
         self._update_proceed_enabled()
+
+    def _license_text(self) -> str:
+        if not self._translation_enabled():
+            return ""
+        if self.mt_model == firstrun_hymt.MODEL_ID:
+            return firstrun_hymt.licence_note()
+        return mt_license_note(self.mt_model)
 
     def _on_translate_toggled(self, checked: bool) -> None:
         self._store.config.translate.enabled = checked
@@ -349,11 +363,31 @@ class FirstRunWizard(QDialog):
     def voice_model(self) -> str:
         """The voice model the plan downloads and writes: the opt-in Qwen3-ASR
         when ticked, otherwise the recommendation."""
-        return firstrun_qwen3.chosen(self) or self.recommended_whisper
+        return firstrun_recommend.chosen_voice(self) or self.recommended_whisper
 
-    def _on_qwen3_toggled(self, _checked: bool) -> None:
+    @property
+    def mt_model(self) -> str:
+        """The translation model the plan downloads and writes: HY-MT1.5 when
+        ticked, otherwise the recommendation."""
+        return firstrun_recommend.chosen_mt(self) or self.recommended_mt
+
+    def _on_qwen3_toggled(self, checked: bool) -> None:
+        firstrun_recommend.note_choice(self, "qwen3", checked)
         self._refresh_plan()
         firstrun_languages.apply_source_language(self)
+
+    def _on_hymt_toggled(self, checked: bool) -> None:
+        firstrun_recommend.note_choice(self, "hymt", checked)
+        self._refresh_plan()
+
+    def _available_rect(self):
+        return firstrun_layout.available_rect()
+
+    def showEvent(self, event) -> None:  # noqa: N802 -- Qt override
+        # Not on a restore from minimise, which must not move the window.
+        if not event.spontaneous():
+            firstrun_layout.fit_to(self, self._available_rect())
+        super().showEvent(event)
 
     def _update_proceed_enabled(self) -> None:
         """Proceed needs a spoken-language pick and no download in flight. The
@@ -369,6 +403,8 @@ class FirstRunWizard(QDialog):
     def _on_target_changed(self, text: str) -> None:
         self._store.config.translate.targets = [text]
         self._store.save_soon()
+        if hasattr(self, "_hymt_check"):
+            self._refresh_plan()
 
     def _retarget_off_source(self) -> None:
         firstrun_languages.retarget_off_source(self)
@@ -395,7 +431,7 @@ class FirstRunWizard(QDialog):
         firstrun_languages.apply_source_language(self)
         cfg.stt.model = self.voice_model
         if self._translation_enabled():
-            cfg.translate.model = self.recommended_mt
+            cfg.translate.model = self.mt_model
         self._apply_device_choice()
 
     def _configured_models_present(self) -> bool:
@@ -428,29 +464,27 @@ class FirstRunWizard(QDialog):
     # -- helpers -----------------------------------------------------------
 
     def reject(self) -> None:  # noqa: N802 -- Qt override
-        """Refuse to close while a download is running. Qt routes Esc and the
-        titlebar X through reject() too, so this one guard keeps the daemon
-        download thread from outliving the app (a mid-download exit could leave
-        a partial model snapshot on disk)."""
+        """Close the wizard, stopping a running download first. Qt routes Esc and
+        the titlebar X through reject() too. A worker still winding down when
+        the app exits leaves incomplete data that no presence check accepts."""
         if self._downloading:
-            logger.info("ignoring close request during first-run download")
-            return
+            logger.info("first-run download cancelled by the user")
+            firstrun_download.request_cancel(self)
         super().reject()
 
     def _set_buttons_enabled(self, enabled: bool) -> None:
         self._download_btn.setEnabled(enabled)
         self._manual_btn.setEnabled(enabled)
-        self._cancel_btn.setEnabled(enabled)
         # The plan inputs freeze too. _apply_recommendation writes the pair to
         # config before the worker starts, but the worker re-reads
-        # recommended_whisper/recommended_mt between its two fetches, so moving
+        # voice_model/mt_model between its fetches, so moving
         # any of these mid-download fetches one model while config names the
         # other, and startup then points the engine at a directory with no
         # model.bin in it.
         self._device_choice.setEnabled(enabled)
         self._spoken_list.setEnabled(enabled)
         self._translate_check.setEnabled(enabled)
-        firstrun_qwen3.set_live(self, enabled)
+        firstrun_recommend.set_live(self, enabled)
         # Through the sync, so handing the controls back after a failed
         # download does not re-enable a row translation is switched off.
         self._sync_translation_widgets(enabled)

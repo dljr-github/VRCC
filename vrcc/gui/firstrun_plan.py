@@ -17,7 +17,38 @@ from vrcc.i18n import tr
 from vrcc.stt.registry import WHISPER_MODELS
 from vrcc.translate.registry import MT_MODELS
 
-__all__ = ["pending_mb", "summary_lines", "voice_device_note"]
+__all__ = [
+    "backup_mt", "backup_voice", "pending_mb", "summary_lines", "voice_device_note",
+]
+
+# The proven engines the app hands over to when a llama.cpp one fails
+# (vrcc.core.engine_fallback). A backup must be one of these, or the hand-over
+# would not find it on disk.
+_BACKUP_VOICE = ("large-v3-turbo", "small")
+_BACKUP_MT = (
+    "nllb-1.3B-int8", "nllb-600M-int8", "nllb-3.3B-int8",
+    "m2m100-1.2B-int8", "m2m100-418M-int8",
+)
+
+
+def backup_voice(wizard) -> str | None:
+    """The proven voice model fetched beside Qwen3-ASR, so a llama.cpp failure
+    has something to fall back to. ``None`` when the plan is not llama.cpp."""
+    if not WHISPER_MODELS[wizard.voice_model].uses_llama_server:
+        return None
+    rec = wizard.recommended_whisper
+    return rec if rec in _BACKUP_VOICE else "small"
+
+
+def backup_mt(wizard) -> str | None:
+    """The proven translator fetched beside HY-MT1.5."""
+    if not wizard._translation_enabled():
+        return None
+    if not MT_MODELS[wizard.mt_model].uses_llama_server:
+        return None
+    rec = wizard.recommended_mt
+    return rec if rec in _BACKUP_MT else "nllb-600M-int8"
+
 
 def pending_mb(wizard) -> int:
     """Megabytes the plan still has to fetch.
@@ -25,20 +56,23 @@ def pending_mb(wizard) -> int:
     Models the download manager already reports present are left out. "Choose
     existing models" can fetch either half of the plan and come back with the
     wizard still open, and quoting the whole plan there names a download that is
-    mostly done.
+    mostly done. The llama-server is counted once however many llama.cpp
+    models are pending.
     """
     total = 0
-    voice = wizard.voice_model
-    if not wizard._dm.is_whisper_downloaded(voice):
+    server = False
+    for voice in filter(None, (wizard.voice_model, backup_voice(wizard))):
         spec = WHISPER_MODELS[voice]
-        total += spec.size_mb
-        if spec.uses_llama_server:
-            total += firstrun_qwen3.server_mb()
-    if wizard._translation_enabled():
-        spec = MT_MODELS[wizard.recommended_mt]
-        if not wizard._dm.is_mt_downloaded(spec):
+        if not wizard._dm.is_whisper_downloaded(voice):
             total += spec.size_mb
-    return total
+            server = server or spec.uses_llama_server
+    if wizard._translation_enabled():
+        for mt in filter(None, (wizard.mt_model, backup_mt(wizard))):
+            spec = MT_MODELS[mt]
+            if not wizard._dm.is_mt_downloaded(spec):
+                total += spec.size_mb
+                server = server or spec.uses_llama_server
+    return total + (firstrun_qwen3.server_mb() if server else 0)
 
 
 def voice_device_note(wizard) -> str | None:
@@ -94,9 +128,25 @@ def summary_lines(wizard) -> list[str]:
     if note is not None:
         lines.append(note)
     if wizard._translation_enabled():
-        mt = MT_MODELS[wizard.recommended_mt]
+        mt = MT_MODELS[wizard.mt_model]
         lines.append(tr("Translation: {label} ({size})",
                         label=mt_display_name(mt.id), size=fmt_size(mt.size_mb)))
+    voice_backup = backup_voice(wizard)
+    if voice_backup:
+        lines.append(tr(
+            "Backup voice model: {name} ({size}). Used only if the new voice "
+            "model cannot run.",
+            name=whisper_display_name(voice_backup),
+            size=fmt_size(WHISPER_MODELS[voice_backup].size_mb),
+        ))
+    mt_backup = backup_mt(wizard)
+    if mt_backup:
+        lines.append(tr(
+            "Backup translation model: {name} ({size}). Used only if the new "
+            "translation model cannot run.",
+            name=mt_display_name(mt_backup),
+            size=fmt_size(MT_MODELS[mt_backup].size_mb),
+        ))
     lines.append("")
     lines.append(tr("Total download: {size}", size=fmt_size(pending_mb(wizard))))
     return lines

@@ -172,6 +172,125 @@ def test_oscquery_ignores_malformed_message():
         server.stop()
 
 
+def test_oscquery_garbage_datagram_is_quiet(capsys, caplog):
+    import logging
+    import socket
+
+    from pythonosc.udp_client import SimpleUDPClient
+
+    caplog.set_level(logging.DEBUG, logger="vrcc.osc.mutesync_server")
+    got: list = []
+    server = OscQueryServer(
+        "VRCC-junk", lambda v: got.append(v), zeroconf_factory=FakeZeroconf
+    )
+    server.start()
+    try:
+        garbage = bytes([0x2F, 0x61, 0, 0, 0x2C, 0x73, 0, 0, 0xAB, 0xCD, 0xEF, 0])
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.sendto(garbage, ("127.0.0.1", server.osc_port))
+        finally:
+            sock.close()
+        assert _wait_until(
+            lambda: any("unparseable" in r.getMessage() for r in caplog.records)
+        )
+
+        SimpleUDPClient("127.0.0.1", server.osc_port).send_message(MUTE_SELF, True)
+        assert _wait_until(lambda: got == [True])
+    finally:
+        server.stop()
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "UnicodeDecodeError" not in err
+
+
+def test_oscquery_handler_bug_is_logged_as_warning(caplog):
+    import logging
+
+    from pythonosc.udp_client import SimpleUDPClient
+
+    caplog.set_level(logging.DEBUG, logger="vrcc.osc.mutesync_server")
+    calls: list = []
+
+    def on_mute(value):
+        calls.append(value)
+        if len(calls) == 1:
+            raise RuntimeError("handler bug")
+
+    server = OscQueryServer("VRCC-bug", on_mute, zeroconf_factory=FakeZeroconf)
+    server.start()
+    try:
+        client = SimpleUDPClient("127.0.0.1", server.osc_port)
+        client.send_message(MUTE_SELF, True)
+        assert _wait_until(
+            lambda: any(
+                r.levelno == logging.WARNING and r.exc_info for r in caplog.records
+            )
+        )
+        record = next(r for r in caplog.records if r.levelno == logging.WARNING)
+        assert record.exc_info[0] is RuntimeError
+
+        client.send_message(MUTE_SELF, False)
+        assert _wait_until(lambda: calls == [True, False])
+    finally:
+        server.stop()
+
+
+def test_oscquery_http_reset_mid_response_is_quiet(capsys, caplog, monkeypatch):
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="vrcc.osc.mutesync_server")
+    server = OscQueryServer(
+        "VRCC-reset", lambda v: None, zeroconf_factory=FakeZeroconf
+    )
+    server.start()
+    try:
+        def reset(req, status, payload):
+            raise ConnectionResetError("peer reset")
+
+        monkeypatch.setattr(OscQueryServer, "_respond", staticmethod(reset))
+        try:
+            _http_get(server.http_port, "/")
+        except (http.client.HTTPException, OSError):
+            pass
+        assert _wait_until(
+            lambda: any("dropped HTTP request" in r.getMessage() for r in caplog.records)
+        )
+        monkeypatch.undo()
+        status, _ = _http_get(server.http_port, "/")
+        assert status == 200
+    finally:
+        server.stop()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_oscquery_http_handler_bug_is_logged_as_warning(caplog, monkeypatch):
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="vrcc.osc.mutesync_server")
+    server = OscQueryServer("VRCC-httpbug", lambda v: None, zeroconf_factory=FakeZeroconf)
+    server.start()
+    try:
+        def boom(req, status, payload):
+            raise KeyError("handler bug")
+
+        monkeypatch.setattr(OscQueryServer, "_respond", staticmethod(boom))
+        try:
+            _http_get(server.http_port, "/")
+        except (http.client.HTTPException, OSError):
+            pass
+        assert _wait_until(
+            lambda: any(
+                r.levelno == logging.WARNING and r.exc_info for r in caplog.records
+            )
+        )
+        record = next(r for r in caplog.records if r.levelno == logging.WARNING)
+        assert record.exc_info[0] is KeyError
+    finally:
+        server.stop()
+
+
 def test_oscquery_zeroconf_failure_still_serves():
     class ExplodingZeroconf(FakeZeroconf):
         def register_service(self, info):

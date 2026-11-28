@@ -52,7 +52,10 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
             "window download."
         )
     )
+    edit.setAccessibleName(tr("llama-server path"))
     browse = QPushButton(tr("Browse…"))
+    browse.setAccessibleName(tr("Browse for llama-server"))
+    browse.setToolTip(tr("Choose the llama-server program on this computer."))
     line.addWidget(edit, 1)
     line.addWidget(browse)
     status = QLabel()
@@ -67,12 +70,22 @@ def add_server_row(dlg: "SettingsDialog", form) -> QWidget:
 
     def refresh() -> None:
         llm_proc.clear_server_cache()
-        found = llm_proc.find_servers(edit.text().strip(), models_dir())
-        status.setText(
-            tr("Using {path}", path=str(found[0]))
-            if found
-            else tr("Not found. Download the model in the Models window or browse to it.")
-        )
+        typed = llm_proc.clean_server_path(edit.text())
+        found = llm_proc.find_servers(typed, models_dir())
+        if found:
+            text, style = tr("Using {path}", path=str(found[0])), dlg._muted_style
+        elif typed:
+            text, style = (
+                tr("No file at that path. Browse to llama-server, or clear the field."),
+                dlg._warn_style,
+            )
+        else:
+            text, style = (
+                tr("Not found. Download the model in the Models window or browse to it."),
+                dlg._muted_style,
+            )
+        status.setText(text)
+        status.setStyleSheet(style)
 
     debounce = QTimer(box)
     debounce.setSingleShot(True)

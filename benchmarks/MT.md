@@ -105,7 +105,12 @@ not recorded captions. One pass, no confidence intervals.
 
 ## LLM arm: HY-MT1.5 1.8B through llama-server
 
+<<<<<<< HEAD
 `tools/bench_llm_mt.py` runs Tencent's HY-MT1.5 1.8B through a llama.cpp
+=======
+`tools/bench_llm_mt.py` (on the `hy-mt-bench` branch, not in this tree) runs
+Tencent's HY-MT1.5 1.8B through a llama.cpp
+>>>>>>> 2724f2d (Harden the llama.cpp engines: fallback, download integrity, wizard and models dialog)
 `llama-server` child process and scores it with the same corpus, targets
 and columns as above, so its rows sit next to the NLLB ones. The server
 gets one slot per chatbox target (`--parallel 3`) and the three requests
@@ -190,3 +195,10 @@ The GGUF downloads once from `tencent/HY-MT1.5-1.8B-GGUF`. `--gpu-layers 0`
 runs it on the CPU. HY-MT1.5 is under the Tencent HY Community License,
 which does not apply in the European Union, the United Kingdom or South
 Korea.
+<<<<<<< HEAD
+=======
+
+There is no GPU run of HY-MT in this document. Every HY-MT row above is a
+CPU run, so nothing here measures its speed or its translation quality on a
+graphics card.
+>>>>>>> 2724f2d (Harden the llama.cpp engines: fallback, download integrity, wizard and models dialog)

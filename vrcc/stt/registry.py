@@ -163,7 +163,7 @@ WHISPER_MODELS: dict[str, WhisperSpec] = {
             ),
         ),
         WhisperSpec(
-            "qwen3-asr-1.7b-q8", "Qwen3-ASR 1.7B (experimental, Apache-2.0)", 2521, False,
+            "qwen3-asr-1.7b-q8", "Qwen3-ASR 1.7B (Apache-2.0)", 2521, False,
             languages=_QWEN3_LANGUAGES,
             language_note="Chinese, Japanese, Korean and English only",
             backend="qwen3_llama",
@@ -177,7 +177,7 @@ WHISPER_MODELS: dict[str, WhisperSpec] = {
             experimental=True,
         ),
         WhisperSpec(
-            "qwen3-asr-0.6b-q8", "Qwen3-ASR 0.6B (experimental, Apache-2.0)", 1019, False,
+            "qwen3-asr-0.6b-q8", "Qwen3-ASR 0.6B (Apache-2.0)", 1019, False,
             languages=_QWEN3_LANGUAGES,
             language_note="Chinese, Japanese, Korean and English only",
             backend="qwen3_llama",
