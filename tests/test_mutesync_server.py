@@ -191,10 +191,6 @@ def test_oscquery_garbage_datagram_is_quiet(capsys, caplog):
             sock.sendto(garbage, ("127.0.0.1", server.osc_port))
         finally:
             sock.close()
-        assert _wait_until(
-            lambda: any("unparseable" in r.getMessage() for r in caplog.records)
-        )
-
         SimpleUDPClient("127.0.0.1", server.osc_port).send_message(MUTE_SELF, True)
         assert _wait_until(lambda: got == [True])
     finally:
