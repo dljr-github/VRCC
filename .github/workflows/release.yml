@@ -20,7 +20,9 @@ concurrency:
 jobs:
   test:
     name: Test before release
-    runs-on: ubuntu-latest
+    # ubuntu-26.04 PortAudio fails to initialise without a PulseAudio server,
+    # which breaks collection of every module that imports sounddevice.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       QT_QPA_PLATFORM: offscreen
