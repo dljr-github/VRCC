@@ -180,6 +180,7 @@ def test_the_child_is_started_without_a_console_window(monkeypatch):
     monkeypatch.setattr(llm_proc.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(llm_proc, "_assign_to_job", lambda p: None)
     monkeypatch.setattr(llm_proc.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     child = llm_proc.start(["x"], None)
     llm_proc._live.discard(child)
     assert seen["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -188,6 +189,7 @@ def test_the_child_is_started_without_a_console_window(monkeypatch):
 def test_a_failed_job_assignment_is_logged_not_fatal(monkeypatch, caplog):
     monkeypatch.setattr(llm_proc.subprocess, "Popen", lambda cmd, **kw: Child())
     monkeypatch.setattr(llm_proc.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
 
     def refuse(proc):
         raise OSError("already in a job")
