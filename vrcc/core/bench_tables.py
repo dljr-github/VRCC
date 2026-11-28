@@ -113,8 +113,8 @@ def stt_vram_table(compute_type: str) -> dict[str, int]:
 # Peak GPU memory of the llama-server process serving a Qwen3-ASR Q8_0 model,
 # in MiB, CUDA context included. Independent of the compute type, which only
 # the CTranslate2 models honour. Source: the per-process bench of commit
-# 11dfb93 on branch stt-qwen3-asr-bench (tools/bench_qwen3.py and
-# benchmarks/QWEN3_ASR.md there, not in this tree; Windows GPU Process Memory
+# 11dfb93 on branch stt-qwen3-asr-bench (tools/bench_qwen3.py is only there;
+# the results are in benchmarks/QWEN3_ASR.md; Windows GPU Process Memory
 # counter), RTX 5090, llama.cpp b12171, 2026-11-08. Qwen3-ASR has no row in
 # STT_BENCH: it is never ranked, only recommended by model_fit.
 # id -> peak_mb
