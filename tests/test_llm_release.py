@@ -178,6 +178,57 @@ def test_an_install_that_cannot_be_moved_is_left_whole(tmp_path, monkeypatch, fa
     assert {p.name for p in models.iterdir()} == {"llama-server"}
 
 
+class _SharingViolation(PermissionError):
+    """A Windows sharing violation (WinError 32) as os.replace raises it."""
+
+    winerror = 32
+
+
+def fail_with(monkeypatch, error, times):
+    """Raise ``error`` from the first ``times`` os.replace calls, then move for real."""
+    real = os.replace
+    calls = []
+
+    def replace(src, dst):
+        calls.append((src, dst))
+        if len(calls) <= times:
+            raise error
+        real(src, dst)
+
+    monkeypatch.setattr(llm_release.os, "replace", replace)
+    return calls
+
+
+def test_a_brief_sharing_violation_during_the_swap_is_retried(
+    tmp_path, monkeypatch, fake_release
+):
+    monkeypatch.setattr(llm_release, "_REPLACE_RETRY_DELAY", 0, raising=False)
+    models = tmp_path / "models"
+    old = put_old_install(models)
+    calls = fail_with(monkeypatch, _SharingViolation(13, "in use"), 2)
+    server = llm_release.install("cpu", models, lambda d, t: None)
+    assert len(calls) == 4
+    assert server == old / RELEASE_EXE and server.read_bytes() == b"cpu"
+    assert {p.name for p in old.iterdir()} == {RELEASE_EXE, "ggml.dll"}
+    assert [p.name for p in models.iterdir()] == ["llama-server"]
+
+
+def test_a_persistent_sharing_violation_still_leaves_the_old_install_whole(
+    tmp_path, monkeypatch, fake_release
+):
+    monkeypatch.setattr(llm_release, "_REPLACE_RETRY_DELAY", 0.01, raising=False)
+    monkeypatch.setattr(llm_release, "_REPLACE_RETRY_SECONDS", 0.05, raising=False)
+    models = tmp_path / "models"
+    old = put_old_install(models)
+    calls = fail_with(monkeypatch, _SharingViolation(13, "in use"), 99)
+    with pytest.raises(PermissionError):
+        llm_release.install("cpu", models, lambda d, t: None)
+    assert len(calls) >= 2 and calls[0][0] == old
+    assert {p.name for p in old.iterdir()} == {"marker.txt"}
+    assert (old / "marker.txt").read_bytes() == b"old"
+    assert {p.name for p in models.iterdir()} == {"llama-server"}
+
+
 def test_a_failed_swap_puts_the_old_install_back(tmp_path, monkeypatch, fake_release):
     models = tmp_path / "models"
     old = put_old_install(models)
