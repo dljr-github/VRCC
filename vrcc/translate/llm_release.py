@@ -18,6 +18,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -59,6 +60,13 @@ MIN_COMPUTE = (7, 5)
 _MAX_UNPACKED = 3 * 1024**3
 _CHUNK = 1024 * 1024
 _SCRATCH_PREFIX = "llama-server-install-"
+# A server that is still loading its DLLs can hold a folder without delete
+# sharing for a moment; Windows then fails the move with WinError 32
+# (sharing violation) or 5 (access denied). Retry those briefly; anything
+# else is a real refusal and propagates at once.
+_IN_USE_WINERRORS = (5, 32)
+_REPLACE_RETRY_SECONDS = 5.0
+_REPLACE_RETRY_DELAY = 0.1
 
 Progress = Callable[[int, int], None]
 
@@ -130,6 +138,28 @@ def safe_extract(archive: Path, dest: Path) -> None:
                 shutil.copyfileobj(src, out, _CHUNK)
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """``os.replace`` that rides out a Windows folder-sharing violation.
+
+    While a program inside ``src`` is still loading its DLLs, Windows may
+    refuse the move for a moment with WinError 32 or 5. Retry those until the
+    short deadline; every other error, and the same error past the deadline,
+    is raised unchanged.
+    """
+    deadline = time.monotonic() + _REPLACE_RETRY_SECONDS
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if (
+                getattr(exc, "winerror", None) not in _IN_USE_WINERRORS
+                or time.monotonic() >= deadline
+            ):
+                raise
+            time.sleep(_REPLACE_RETRY_DELAY)
+
+
 def _swap_in(tree: Path, final: Path, aside: Path) -> None:
     """Move ``tree`` to ``final``, parking an existing install at ``aside`` first.
 
@@ -137,16 +167,17 @@ def _swap_in(tree: Path, final: Path, aside: Path) -> None:
     move, so nothing is deleted. A running server's program files do not
     refuse it: the old tree then goes to the scratch folder and is deleted
     there as far as the locks allow. If the second move fails, the old install
-    is put back.
+    is put back. Moves that fail only because a folder is briefly in use are
+    retried for a few seconds.
     """
     if not final.exists():
-        os.replace(tree, final)
+        _replace_with_retry(tree, final)
         return
-    os.replace(final, aside)
+    _replace_with_retry(final, aside)
     try:
-        os.replace(tree, final)
+        _replace_with_retry(tree, final)
     except OSError:
-        os.replace(aside, final)
+        _replace_with_retry(aside, final)
         raise
 
 
